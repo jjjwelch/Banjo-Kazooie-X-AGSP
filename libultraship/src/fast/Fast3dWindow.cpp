@@ -6,8 +6,13 @@
 #include "ship/config/ConsoleVariable.h"
 #include "fast/interpreter.h"
 #ifdef LUS_XBOX
+#ifdef LUS_ARM
+#include "gfx_arm_window.h" // (the console: arm/include)
+#include "gfx_gles2.h"
+#else
 #include "fast/backends/gfx_xbox.h"
 #include "fast/backends/gfx_direct3d8.h"
+#endif
 #else
 #include "fast/backends/gfx_sdl.h"
 #include "fast/backends/gfx_dxgi.h"
@@ -158,8 +163,13 @@ void Fast3dWindow::InitWindowManager() {
     switch (GetWindowBackend()) {
 #ifdef LUS_XBOX
         case WindowBackend::FAST3D_XBOX_D3D8:
+#ifdef LUS_ARM
+            mWindowManagerApi = new GfxWindowBackendArm();
+            mRenderingApi = new GfxRenderingAPIGles2();
+#else
             mWindowManagerApi = new GfxWindowBackendXbox();
             mRenderingApi = new GfxRenderingAPID3D8(static_cast<GfxWindowBackendXbox*>(mWindowManagerApi));
+#endif
             break;
 #endif
 #ifdef ENABLE_DX11

@@ -8,6 +8,9 @@ int ArmCfgInt(const char* key, int def);
 void ArmExitNow(void);
 void ArmHomePoll(void);
 void ArmFramePresented(void);
+void ArmLogOpen(void);
+unsigned long long ArmNowMs(void);
+extern volatile unsigned long long ArmPadGuideMs;
 #ifdef __cplusplus
 }
 #endif

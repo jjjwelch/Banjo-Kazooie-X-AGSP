@@ -42,18 +42,28 @@ def compile_cmd(g, src, obj):
     cmd += ["-x", lang, "-c", src, "-o", obj, "-MD", "-MF", obj + ".d"]
     return cmd
 B.compile_cmd = compile_cmd
-B.obj_path = lambda group, src: os.path.join(OUT, "obj", group, os.path.splitext(os.path.relpath(src, ROOT))[0].replace("..", "_") + ".o")
+B.obj_path = lambda group, src: os.path.join(OUT, "obj", group, os.path.splitext(os.path.relpath(src, ROOT))[0].replace("..", "_") + ".obj")
 
 # libultraship: the Xbox's backends out, the ARM ones (arm/src) in
 B.LUS_EXCLUDE += [r"/fast/backends/gfx_(xbox|direct3d8)\.cpp$", r"/audio/XboxAudioPlayer\.cpp$"]
+
+def gen_shader():
+    src = open(os.path.join(ARM, "shaders", "gles2.shader.glsl")).read()
+    out = os.path.join(B.GEN, "gles2_shader.cpp")
+    B.write_if_changed(out, 'extern const char* kGles2ShaderSource;\nconst char* kGles2ShaderSource = R"PRISMSRC(' + src + ')PRISMSRC";\n')
+    return out
 
 def groups():
     gs = []
     for g in B.groups():
         if g["name"] == "xbox":
             g = dict(g, name="arm", srcs=sorted(glob.glob(os.path.join(ARM, "src", "**", "*.c*"), recursive=True)) +
-                     [s for s in g["srcs"] if re.search(r"lusx_(zip|string)\.c$", s)],
-                     incs=[os.path.join(ARM, "include"), os.path.join(ARM, "src")] + g["incs"])
+                     [s for s in g["srcs"] if re.search(r"lusx_zip\.c$", s)],
+                     incs=[os.path.join(ARM, "include"), os.path.join(ARM, "src"), os.path.join(B.DEPS, "prism", "src")] + g["incs"])
+            g["srcs"].append(gen_shader())
+        if g["name"] == "deps":
+            g = dict(g, srcs=g["srcs"] + sorted(glob.glob(os.path.join(B.DEPS, "prism", "src", "prism", "*.cpp"))),
+                     incs=g["incs"] + [os.path.join(B.DEPS, "prism", "src")])
         gs.append(g)
     return gs
 
@@ -67,16 +77,28 @@ def main():
     if a.sdl: SDL = a.sdl
     B.generate()
     only = a.only.split(",") if a.only else None
-    objs, failed = [], []
+    objs, libs, failed = [], [], []
     for g in groups():
         if only and g["name"] not in only: continue
         o, f = B.compile_group(g, a.j, a.k, a.file, None)
-        objs += o; failed += f
+        if g["name"] in ("deps", "imgui", "lus") and not f:
+            # as on the PC: libraries, an object is linked only when something needs it
+            lib = os.path.join(OUT, "lib", g["name"] + ".a")
+            os.makedirs(os.path.dirname(lib), exist_ok=True)
+            if not os.path.isfile(lib) or any(os.path.getmtime(x) > os.path.getmtime(lib) for x in o):
+                if os.path.isfile(lib): os.remove(lib)
+                rsp = lib + ".rsp"
+                open(rsp, "w").write("\n".join(o) + "\n")
+                subprocess.check_call(ZIG + ["ar", "rcs", lib, "@" + rsp])
+            libs.append(lib)
+        else:
+            objs += o
+        failed += f
         if f and not a.k: break
     if failed:
         print("build: %d files failed (logs in build-arm/log)" % len(failed)); sys.exit(1)
     if not (a.no_link or only or a.file):
-        subprocess.check_call([sys.executable, os.path.join(HERE, "link_arm.py"), os.path.join(OUT, "Banjo-Kazooie.arm"), SDL] + objs)
+        subprocess.check_call([sys.executable, os.path.join(HERE, "link_arm.py"), os.path.join(OUT, "Banjo-Kazooie.arm"), SDL] + objs + ["--libs"] + libs)
 
 if __name__ == "__main__":
     main()

@@ -22,6 +22,9 @@ int32_t osContInit(OSMesgQueue* mq, uint8_t* controllerBits, OSContStatus* statu
     // Context::InitControlDeck, so controllers work in pre-game UI. ControlDeck::Init
     // stays here as it needs the game's controllerBits.
     Ship::Context::GetRawInstance()->GetControlDeck()->Init(controllerBits);
+#ifdef LUS_ARM
+    *controllerBits |= 1; // (the console's pads are player one: arm/src/arm_pad.cpp)
+#endif
 
     return 0;
 }
@@ -61,6 +64,14 @@ extern "C" int OS_SiService(void) {
         std::lock_guard<std::mutex> lock(sLatchMutex);
         memset(sLatch, 0, sizeof(sLatch));
         Ship::Context::GetRawInstance()->GetControlDeck()->WriteToPad(sLatch);
+#ifdef LUS_ARM
+        {
+            extern void ArmPadRead(uint16_t*, int8_t*, int8_t*);
+            sLatch[0].button = 0;
+            ArmPadRead(&sLatch[0].button, &sLatch[0].stick_x, &sLatch[0].stick_y);
+            sLatch[0].err_no = 0;
+        }
+#endif
     }
     sLatchValid.store(true, std::memory_order_release);
     OS_SendEventMesg(OS_EVENT_SI);

@@ -27,6 +27,8 @@ PINS = {
     "stb": ("https://github.com/nothings/stb.git", "0bc88af4de5fb022db643c2d8e549a0927749354"),
     "thread-pool": ("https://github.com/bshoshany/thread-pool.git", "097aa718f25d44315cadb80b407144ad455ee4f9"),  # v4.1.0
     "monocypher": ("https://github.com/LoupVaillant/Monocypher.git", "0d85f98c9d9b0227e42cf795cb527dff372b40a4"),
+    # (ARM port: the shader templates' processor, for the GLES2 renderer)
+    "prism": ("https://github.com/KiritoDv/prism-processor.git", "398010ad38e619e5dc27118585b8084d04c88232"),
     "dr_libs": ("https://github.com/mackron/dr_libs.git", "da35f9d6c7374a95353fd1df1d394d44ab66cf01"),
     # Dear ImGui, the version LUS's CMake names (its patch only sets two imconfig.h options: xbox/include/
     # sohx_imconfig.h has them). Lighthouse's game code calls it here and there, so its core is built for Lighthouse's files, though

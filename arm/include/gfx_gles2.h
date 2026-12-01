@@ -1,0 +1,113 @@
+#pragma once
+// The console's renderer: Fast3D on OpenGL ES 2.0 (the Mali-400): arm/src/gfx_gles2.cpp. The game's screen
+// (framebuffer 0) is an off-screen RenderW x RenderH picture, stretched to the display when presented.
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+#include <map>
+#include <vector>
+#include <string>
+
+#include "fast/backends/gfx_rendering_api.h"
+#include "fast/interpreter.h"
+
+namespace Fast {
+struct ShaderProgram {
+    GLuint program;
+    uint8_t numInputs;
+    bool usedTextures[2];
+    uint8_t numFloats;
+    GLint attribLocations[16];
+    uint8_t attribSizes[16];
+    uint8_t numAttribs;
+    GLint frameCountLocation, noiseScaleLocation, texWidthLocation, texHeightLocation, texFilteringLocation;
+};
+
+struct FramebufferGl {
+    uint32_t width = 0, height = 0;
+    bool hasDepth = false;
+    bool invertY = false;
+    GLuint fbo = 0, clrbuf = 0, rbo = 0;
+};
+
+struct TextureInfoGl {
+    uint16_t width = 0, height = 0;
+    uint16_t filtering = 0;
+};
+
+class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
+  public:
+    ~GfxRenderingAPIGles2() override = default;
+    const char* GetName() override { return "OpenGL ES 2"; }
+    int GetMaxTextureSize() override;
+    GfxClipParameters GetClipParameters() override { return { false, mFb[mCurFb].invertY }; }
+    void UnloadShader(ShaderProgram* oldPrg) override;
+    void LoadShader(ShaderProgram* newPrg) override;
+    ShaderProgram* CreateAndLoadNewShader(uint64_t id0, uint64_t id1) override;
+    ShaderProgram* LookupShader(uint64_t id0, uint64_t id1) override;
+    void ShaderGetInfo(ShaderProgram* prg, uint8_t* numInputs, bool usedTextures[2]) override;
+    void ClearShaderCache() override;
+    uint32_t NewTexture() override;
+    void SelectTexture(int tile, uint32_t textureId) override;
+    void UploadTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height) override;
+    void SetSamplerParameters(int sampler, bool linear_filter, uint32_t cms, uint32_t cmt) override;
+    void SetDepthTestAndMask(bool depth_test, bool z_upd) override;
+    void SetCurrentPrimDepth(float depth) override {}
+    void SetZmodeDecal(bool decal) override { mDecal = decal; }
+    void SetViewport(int x, int y, int width, int height) override;
+    void SetScissor(int x, int y, int width, int height) override;
+    void SetUseAlpha(bool useAlpha) override;
+    void DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) override;
+    void Init() override;
+    void OnResize() override {}
+    void StartFrame() override { mFrameCount++; }
+    void EndFrame() override { glFlush(); }
+    void FinishRender() override {}
+    int CreateFramebuffer() override;
+    void UpdateFramebufferParameters(int fb_id, uint32_t width, uint32_t height, uint32_t msaa_level,
+                                     bool opengl_invertY, bool render_target, bool has_depth_buffer,
+                                     bool can_extract_depth) override;
+    void StartDrawToFramebuffer(int fbId, float noiseScale) override;
+    void CopyFramebuffer(int fbDstId, int fbSrcId, int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0,
+                         int dstX1, int dstY1) override;
+    void ClearFramebuffer(bool color, bool depth) override;
+    void ClearDepthRegion(int x, int y, int w, int h) override;
+    void ReadFramebufferToCPU(int fbId, uint32_t width, uint32_t height, uint16_t* rgba16Buf) override;
+    void ResolveMSAAColorBuffer(int, int) override {}
+    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+    GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) override;
+    void* GetFramebufferTextureId(int fbId) override { return (void*)(uintptr_t)mFb[fbId].clrbuf; }
+    void SelectTextureFb(int fbId) override;
+    void DeleteTexture(uint32_t texId) override { glDeleteTextures(1, &texId); }
+    void SetTextureFilter(FilteringMode mode) override;
+    FilteringMode GetTextureFilter() override { return mFilter; }
+    void SetSrgbMode() override {}
+    ImTextureID GetTextureById(int id) override { return reinterpret_cast<ImTextureID>(id); }
+
+    void PresentToScreen(uint32_t screenW, uint32_t screenH);
+
+  private:
+    std::string BuildShader(const CCFeatures& cc, bool vertex);
+    void SetPerDrawUniforms();
+    void DrawTexturedQuad(GLuint tex, float u0, float v0, float u1, float v1);
+    void BindPlain();
+
+    std::vector<TextureInfoGl> mTextures;
+    GLuint mCurTexIds[2] = {};
+    GLuint mBoundTex[8] = {};
+    uint8_t mCurTile = 0;
+    int8_t mActiveUnit = -1;
+    int8_t mBlend = -1;
+    std::map<std::pair<uint64_t, uint64_t>, ShaderProgram> mPool;
+    ShaderProgram* mCur = nullptr;
+    ShaderProgram* mLast = nullptr;
+    uint32_t mFrameCount = 0;
+    std::vector<FramebufferGl> mFb;
+    size_t mCurFb = 0;
+    float mNoiseScale = 0.0f;
+    FilteringMode mFilter = FILTER_THREE_POINT;
+    bool mDepthTest = false, mDepthMask = false, mDecal = false;
+    int8_t mLastDepthTest = -1, mLastDepthMask = -1, mLastDecal = -1;
+    GLuint mBlitProg = 0;
+    GLint mBlitPos = -1, mBlitUv = -1, mBlitTex = -1;
+};
+} // namespace Fast

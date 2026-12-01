@@ -3,7 +3,9 @@
 #ifdef __APPLE__
 #include "ship/audio/CoreAudioAudioPlayer.h"
 #endif
-#ifdef LUS_XBOX
+#ifdef LUS_ARM
+#include "AlsaAudioPlayer.h"
+#elif defined(LUS_XBOX)
 #include "ship/audio/XboxAudioPlayer.h"
 #endif
 
@@ -32,7 +34,11 @@ void Audio::InitAudioPlayer() {
 #ifdef LUS_XBOX
         // the Xbox's one output, DirectSound, under SDL's name: the default and the config's "sdl"
         case AudioBackend::SDL:
+#ifdef LUS_ARM
+            mAudioPlayer = std::make_shared<AlsaAudioPlayer>(this->mAudioSettings);
+#else
             mAudioPlayer = std::make_shared<XboxAudioPlayer>(this->mAudioSettings);
+#endif
             break;
 #else
         case AudioBackend::SDL:

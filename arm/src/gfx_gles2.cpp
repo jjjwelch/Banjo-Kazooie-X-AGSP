@@ -1,0 +1,689 @@
+// gfx_gles2.cpp -- Fast3D's renderer on OpenGL ES 2.0 for the console's Mali-400. The shader source is
+// arm/shaders/gles2.shader.glsl (prism, as the PC's), embedded at build time (build/gen/gles2_shader.cpp).
+#include "gfx_gles2.h"
+
+#include <algorithm>
+#include <stdio.h>
+#include <string.h>
+
+#include <prism/processor.h>
+#include <spdlog/spdlog.h>
+
+#include "arm_platform.h"
+#include "gfx_arm_window.h"
+
+extern const char* kGles2ShaderSource;
+#ifndef GL_DEPTH_COMPONENT24_OES
+#define GL_DEPTH_COMPONENT24_OES 0x81A6
+#endif
+
+namespace Fast {
+
+#define RAND_NOISE "((random(vec3(floor(gl_FragCoord.xy * noise_scale), float(frame_count))) + 1.0) / 2.0)"
+
+static const char* shader_item_to_str(uint32_t item, bool with_alpha, bool only_alpha, bool inputs_have_alpha,
+                                      bool first_cycle, bool hint_single_element) {
+    if (!only_alpha) {
+        switch (item) {
+            case SHADER_0:
+                return with_alpha ? "vec4(0.0, 0.0, 0.0, 0.0)" : "vec3(0.0, 0.0, 0.0)";
+            case SHADER_1:
+                return with_alpha ? "vec4(1.0, 1.0, 1.0, 1.0)" : "vec3(1.0, 1.0, 1.0)";
+            case SHADER_INPUT_1:
+                return with_alpha || !inputs_have_alpha ? "vInput1" : "vInput1.rgb";
+            case SHADER_INPUT_2:
+                return with_alpha || !inputs_have_alpha ? "vInput2" : "vInput2.rgb";
+            case SHADER_INPUT_3:
+                return with_alpha || !inputs_have_alpha ? "vInput3" : "vInput3.rgb";
+            case SHADER_INPUT_4:
+                return with_alpha || !inputs_have_alpha ? "vInput4" : "vInput4.rgb";
+            case SHADER_TEXEL0:
+                return first_cycle ? (with_alpha ? "texVal0" : "texVal0.rgb")
+                                   : (with_alpha ? "texVal1" : "texVal1.rgb");
+            case SHADER_TEXEL0A:
+                return first_cycle
+                           ? (hint_single_element ? "texVal0.a"
+                                                  : (with_alpha ? "vec4(texVal0.a, texVal0.a, texVal0.a, texVal0.a)"
+                                                                : "vec3(texVal0.a, texVal0.a, texVal0.a)"))
+                           : (hint_single_element ? "texVal1.a"
+                                                  : (with_alpha ? "vec4(texVal1.a, texVal1.a, texVal1.a, texVal1.a)"
+                                                                : "vec3(texVal1.a, texVal1.a, texVal1.a)"));
+            case SHADER_TEXEL1A:
+                return first_cycle
+                           ? (hint_single_element ? "texVal1.a"
+                                                  : (with_alpha ? "vec4(texVal1.a, texVal1.a, texVal1.a, texVal1.a)"
+                                                                : "vec3(texVal1.a, texVal1.a, texVal1.a)"))
+                           : (hint_single_element ? "texVal0.a"
+                                                  : (with_alpha ? "vec4(texVal0.a, texVal0.a, texVal0.a, texVal0.a)"
+                                                                : "vec3(texVal0.a, texVal0.a, texVal0.a)"));
+            case SHADER_TEXEL1:
+                return first_cycle ? (with_alpha ? "texVal1" : "texVal1.rgb")
+                                   : (with_alpha ? "texVal0" : "texVal0.rgb");
+            case SHADER_COMBINED:
+                return with_alpha ? "texel" : "texel.rgb";
+            case SHADER_NOISE:
+                return with_alpha ? "vec4(" RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ")"
+                                  : "vec3(" RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ")";
+            case SHADER_LOD_FRAC:
+                return hint_single_element ? "lodFrac"
+                                           : (with_alpha ? "vec4(lodFrac, lodFrac, lodFrac, lodFrac)"
+                                                         : "vec3(lodFrac, lodFrac, lodFrac)");
+        }
+    } else {
+        switch (item) {
+            case SHADER_0:
+                return "0.0";
+            case SHADER_1:
+                return "1.0";
+            case SHADER_INPUT_1:
+                return "vInput1.a";
+            case SHADER_INPUT_2:
+                return "vInput2.a";
+            case SHADER_INPUT_3:
+                return "vInput3.a";
+            case SHADER_INPUT_4:
+                return "vInput4.a";
+            case SHADER_TEXEL0:
+                return first_cycle ? "texVal0.a" : "texVal1.a";
+            case SHADER_TEXEL0A:
+                return first_cycle ? "texVal0.a" : "texVal1.a";
+            case SHADER_TEXEL1A:
+                return first_cycle ? "texVal1.a" : "texVal0.a";
+            case SHADER_TEXEL1:
+                return first_cycle ? "texVal1.a" : "texVal0.a";
+            case SHADER_COMBINED:
+                return "texel.a";
+            case SHADER_NOISE:
+                return RAND_NOISE;
+            case SHADER_LOD_FRAC:
+                return "lodFrac";
+        }
+    }
+    return "";
+}
+
+static bool get_bool(prism::ContextTypes* value) {
+    if (std::holds_alternative<int>(*value)) {
+        return std::get<int>(*value) == 1;
+    }
+    return false;
+}
+
+static prism::ContextTypes* append_formula(prism::ContextTypes* _, prism::ContextTypes* a_arg, prism::ContextTypes* a_single,
+                                    prism::ContextTypes* a_mult, prism::ContextTypes* a_mix,
+                                    prism::ContextTypes* a_with_alpha, prism::ContextTypes* a_only_alpha,
+                                    prism::ContextTypes* a_alpha, prism::ContextTypes* a_first_cycle) {
+    auto c = std::get<prism::MTDArray<int>>(*a_arg);
+    bool do_single = get_bool(a_single);
+    bool do_multiply = get_bool(a_mult);
+    bool do_mix = get_bool(a_mix);
+    bool with_alpha = get_bool(a_with_alpha);
+    bool only_alpha = get_bool(a_only_alpha);
+    bool opt_alpha = get_bool(a_alpha);
+    bool first_cycle = get_bool(a_first_cycle);
+    std::string out = "";
+    if (do_single) {
+        out += shader_item_to_str(c.at(only_alpha, 3), with_alpha, only_alpha, opt_alpha, first_cycle, false);
+    } else if (do_multiply) {
+        out += shader_item_to_str(c.at(only_alpha, 0), with_alpha, only_alpha, opt_alpha, first_cycle, false);
+        out += " * ";
+        out += shader_item_to_str(c.at(only_alpha, 2), with_alpha, only_alpha, opt_alpha, first_cycle, true);
+    } else if (do_mix) {
+        out += "mix(";
+        out += shader_item_to_str(c.at(only_alpha, 1), with_alpha, only_alpha, opt_alpha, first_cycle, false);
+        out += ", ";
+        out += shader_item_to_str(c.at(only_alpha, 0), with_alpha, only_alpha, opt_alpha, first_cycle, false);
+        out += ", ";
+        out += shader_item_to_str(c.at(only_alpha, 2), with_alpha, only_alpha, opt_alpha, first_cycle, true);
+        out += ")";
+    } else {
+        out += "(";
+        out += shader_item_to_str(c.at(only_alpha, 0), with_alpha, only_alpha, opt_alpha, first_cycle, false);
+        out += " - ";
+        out += shader_item_to_str(c.at(only_alpha, 1), with_alpha, only_alpha, opt_alpha, first_cycle, false);
+        out += ") * ";
+        out += shader_item_to_str(c.at(only_alpha, 2), with_alpha, only_alpha, opt_alpha, first_cycle, true);
+        out += " + ";
+        out += shader_item_to_str(c.at(only_alpha, 3), with_alpha, only_alpha, opt_alpha, first_cycle, false);
+    }
+    return new prism::ContextTypes{ out };
+}
+
+
+static size_t sNumFloats = 0;
+static prism::ContextTypes* UpdateFloats(prism::ContextTypes*, prism::ContextTypes* num) {
+    sNumFloats += std::get<int>(*num);
+    return nullptr;
+}
+
+std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex) {
+    prism::Processor processor;
+    prism::ContextItems ctx = {
+        { "VERTEX_SHADER", vertex },
+        { "o_c", M_ARRAY(cc.c, int, 2, 2, 4) },
+        { "o_alpha", cc.opt_alpha },
+        { "o_fog", cc.opt_fog },
+        { "o_texture_edge", cc.opt_texture_edge },
+        { "o_noise", cc.opt_noise },
+        { "o_2cyc", cc.opt_2cyc },
+        { "o_alpha_threshold", cc.opt_alpha_threshold },
+        { "o_invisible", cc.opt_invisible },
+        { "o_grayscale", cc.opt_grayscale },
+        { "o_textures", M_ARRAY(cc.usedTextures, bool, 2) },
+        { "o_clamp", M_ARRAY(cc.clamp, bool, 2, 2) },
+        { "o_inputs", cc.numInputs },
+        { "o_do_mix", M_ARRAY(cc.do_mix, bool, 2, 2) },
+        { "o_do_single", M_ARRAY(cc.do_single, bool, 2, 2) },
+        { "o_do_multiply", M_ARRAY(cc.do_multiply, bool, 2, 2) },
+        { "o_color_alpha_same", M_ARRAY(cc.color_alpha_same, bool, 2) },
+        { "FILTER_THREE_POINT", FILTER_THREE_POINT },
+        { "SHADER_0", SHADER_0 },
+        { "SHADER_INPUT_1", SHADER_INPUT_1 },
+        { "SHADER_INPUT_2", SHADER_INPUT_2 },
+        { "SHADER_INPUT_3", SHADER_INPUT_3 },
+        { "SHADER_INPUT_4", SHADER_INPUT_4 },
+        { "SHADER_INPUT_5", SHADER_INPUT_5 },
+        { "SHADER_INPUT_6", SHADER_INPUT_6 },
+        { "SHADER_INPUT_7", SHADER_INPUT_7 },
+        { "SHADER_TEXEL0", SHADER_TEXEL0 },
+        { "SHADER_TEXEL0A", SHADER_TEXEL0A },
+        { "SHADER_TEXEL1", SHADER_TEXEL1 },
+        { "SHADER_TEXEL1A", SHADER_TEXEL1A },
+        { "SHADER_1", SHADER_1 },
+        { "SHADER_COMBINED", SHADER_COMBINED },
+        { "SHADER_NOISE", SHADER_NOISE },
+        { "SHADER_LOD_FRAC", SHADER_LOD_FRAC },
+        { "o_three_point_filtering", mFilter == FILTER_THREE_POINT },
+        { "append_formula", (InvokeFunc)append_formula },
+        { "update_floats", (InvokeFunc)UpdateFloats },
+        { "opengles", true },
+        { "texture", "texture2D" },
+        { "vOutColor", "gl_FragColor" },
+    };
+    if (vertex) {
+        ctx["GLSL_VERSION"] = std::string("#version 100\nprecision highp float;");
+        ctx["attr"] = std::string("attribute");
+        ctx["out"] = std::string("varying");
+    } else {
+        ctx["GLSL_VERSION"] = std::string("#version 100\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nprecision mediump int;");
+        ctx["attr"] = std::string("varying");
+        ctx["out"] = std::string("varying");
+    }
+    processor.populate(ctx);
+    processor.load(std::string(kGles2ShaderSource));
+    return processor.process();
+}
+
+int GfxRenderingAPIGles2::GetMaxTextureSize() {
+    GLint v = 2048;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &v);
+    return v;
+}
+
+void GfxRenderingAPIGles2::UnloadShader(ShaderProgram* old) {
+    if (old != nullptr && old == mLast) {
+        for (unsigned i = 0; i < old->numAttribs; i++) {
+            if (old->attribLocations[i] >= 0) glDisableVertexAttribArray(old->attribLocations[i]);
+        }
+        mLast = nullptr;
+    }
+}
+
+void GfxRenderingAPIGles2::LoadShader(ShaderProgram* prg) {
+    mCur = prg;
+    if (prg != mLast) {
+        if (mLast) UnloadShader(mLast);
+        glUseProgram(prg->program);
+        for (unsigned i = 0; i < prg->numAttribs; i++) {
+            if (prg->attribLocations[i] >= 0) glEnableVertexAttribArray(prg->attribLocations[i]);
+        }
+        mLast = prg;
+    }
+    glUniform1i(prg->frameCountLocation, (GLint)mFrameCount);
+    glUniform1f(prg->noiseScaleLocation, mNoiseScale);
+}
+
+static GLuint Compile(GLenum type, const std::string& src, const char* what) {
+    GLuint sh = glCreateShader(type);
+    const GLchar* p = src.data();
+    GLint len = (GLint)src.size();
+    glShaderSource(sh, 1, &p, &len);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[2048] = {};
+        glGetShaderInfoLog(sh, sizeof(log) - 1, nullptr, log);
+        ArmLog("shader: %s failed to compile: %s\n--- source ---\n%s\n", what, log, src.c_str());
+        ArmExitNow();
+    }
+    return sh;
+}
+
+ShaderProgram* GfxRenderingAPIGles2::CreateAndLoadNewShader(uint64_t id0, uint64_t id1) {
+    CCFeatures cc;
+    gfx_cc_get_features(id0, id1, &cc);
+    uint64_t t0 = ArmNowMs();
+    sNumFloats = 4;
+    std::string vs = BuildShader(cc, true);
+    std::string fs = BuildShader(cc, false);
+    GLuint v = Compile(GL_VERTEX_SHADER, vs, "vertex");
+    GLuint f = Compile(GL_FRAGMENT_SHADER, fs, "fragment");
+    GLuint p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[2048] = {};
+        glGetProgramInfoLog(p, sizeof(log) - 1, nullptr, log);
+        ArmLog("shader: link failed: %s\n", log);
+        ArmExitNow();
+    }
+    glDeleteShader(v);
+    glDeleteShader(f);
+
+    ShaderProgram* prg = &mPool[std::make_pair(id0, id1)];
+    size_t cnt = 0;
+    auto attr = [&](const char* name, int size) {
+        prg->attribLocations[cnt] = glGetAttribLocation(p, name);
+        prg->attribSizes[cnt] = size;
+        ++cnt;
+    };
+    attr("aVtxPos", 4);
+    for (int i = 0; i < 2; i++) {
+        if (cc.usedTextures[i]) {
+            char name[32];
+            snprintf(name, sizeof(name), "aTexCoord%d", i);
+            attr(name, 2);
+            for (int j = 0; j < 2; j++) {
+                if (cc.clamp[i][j]) {
+                    snprintf(name, sizeof(name), "aTexClamp%s%d", j == 0 ? "S" : "T", i);
+                    attr(name, 1);
+                }
+            }
+        }
+    }
+    if (cc.opt_fog) attr("aFog", 4);
+    if (cc.opt_grayscale) attr("aGrayscaleColor", 4);
+    for (int i = 0; i < cc.numInputs; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "aInput%d", i + 1);
+        attr(name, cc.opt_alpha ? 4 : 3);
+    }
+    prg->program = p;
+    prg->numInputs = cc.numInputs;
+    prg->usedTextures[0] = cc.usedTextures[0];
+    prg->usedTextures[1] = cc.usedTextures[1];
+    prg->numFloats = (uint8_t)sNumFloats;
+    prg->numAttribs = (uint8_t)cnt;
+    prg->frameCountLocation = glGetUniformLocation(p, "frame_count");
+    prg->noiseScaleLocation = glGetUniformLocation(p, "noise_scale");
+    prg->texWidthLocation = glGetUniformLocation(p, "texture_width");
+    prg->texHeightLocation = glGetUniformLocation(p, "texture_height");
+    prg->texFilteringLocation = glGetUniformLocation(p, "texture_filtering");
+    LoadShader(prg);
+    if (cc.usedTextures[0]) glUniform1i(glGetUniformLocation(p, "uTex0"), 0);
+    if (cc.usedTextures[1]) glUniform1i(glGetUniformLocation(p, "uTex1"), 1);
+    uint64_t dt = ArmNowMs() - t0;
+    ArmLog("shader: %016llx %016llx built in %llu ms (%zu floats)\n", (unsigned long long)id0, (unsigned long long)id1,
+           (unsigned long long)dt, sNumFloats);
+    return prg;
+}
+
+ShaderProgram* GfxRenderingAPIGles2::LookupShader(uint64_t id0, uint64_t id1) {
+    auto it = mPool.find(std::make_pair(id0, id1));
+    return it == mPool.end() ? nullptr : &it->second;
+}
+
+void GfxRenderingAPIGles2::ShaderGetInfo(ShaderProgram* prg, uint8_t* numInputs, bool usedTextures[2]) {
+    *numInputs = prg->numInputs;
+    usedTextures[0] = prg->usedTextures[0];
+    usedTextures[1] = prg->usedTextures[1];
+}
+
+void GfxRenderingAPIGles2::ClearShaderCache() {
+    UnloadShader(mLast);
+    for (auto& [key, prg] : mPool) glDeleteProgram(prg.program);
+    mPool.clear();
+    mCur = mLast = nullptr;
+}
+
+uint32_t GfxRenderingAPIGles2::NewTexture() {
+    GLuint t;
+    glGenTextures(1, &t);
+    if (mTextures.size() < (size_t)t + 1) mTextures.resize((size_t)t + 1);
+    return t;
+}
+
+void GfxRenderingAPIGles2::SelectTexture(int tile, uint32_t id) {
+    if (mActiveUnit != tile) {
+        mActiveUnit = (int8_t)tile;
+        glActiveTexture(GL_TEXTURE0 + tile);
+    }
+    if (mBoundTex[tile] != id) {
+        mBoundTex[tile] = id;
+        glBindTexture(GL_TEXTURE_2D, id);
+    }
+    mCurTexIds[tile] = id;
+    mCurTile = (uint8_t)tile;
+}
+
+void GfxRenderingAPIGles2::UploadTexture(const uint8_t* rgba, uint32_t w, uint32_t h) {
+    if (!w || !h) return;
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (mTextures.size() <= mCurTexIds[mCurTile]) mTextures.resize(mCurTexIds[mCurTile] + 1);
+    mTextures[mCurTexIds[mCurTile]].width = (uint16_t)w;
+    mTextures[mCurTexIds[mCurTile]].height = (uint16_t)h;
+}
+
+static GLint WrapMode(uint32_t v) {
+    switch (v) {
+        case G_TX_NOMIRROR | G_TX_CLAMP: return GL_CLAMP_TO_EDGE;
+        case G_TX_MIRROR | G_TX_WRAP: return GL_MIRRORED_REPEAT;
+        case G_TX_MIRROR | G_TX_CLAMP: return GL_CLAMP_TO_EDGE; // (no mirror-clamp in ES2)
+        default: return GL_REPEAT;
+    }
+}
+
+void GfxRenderingAPIGles2::SetSamplerParameters(int tile, bool linear, uint32_t cms, uint32_t cmt) {
+    if (mActiveUnit != tile) {
+        mActiveUnit = (int8_t)tile;
+        glActiveTexture(GL_TEXTURE0 + tile);
+    }
+    const GLint filter = linear && mFilter == FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    mTextures[mCurTexIds[tile]].filtering = !linear ? FILTER_LINEAR : FILTER_THREE_POINT;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, WrapMode(cms));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, WrapMode(cmt));
+}
+
+void GfxRenderingAPIGles2::SetDepthTestAndMask(bool test, bool mask) {
+    mDepthTest = test;
+    mDepthMask = mask;
+}
+
+void GfxRenderingAPIGles2::SetViewport(int x, int y, int w, int h) {
+    glViewport(x, y, w, h);
+}
+
+void GfxRenderingAPIGles2::SetScissor(int x, int y, int w, int h) {
+    glScissor(x, y, w, h);
+}
+
+void GfxRenderingAPIGles2::SetUseAlpha(bool use) {
+    int8_t v = use ? 1 : 0;
+    if (mBlend != v) {
+        mBlend = v;
+        if (use) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    }
+}
+
+void GfxRenderingAPIGles2::SetPerDrawUniforms() {
+    if (mCur->usedTextures[0] || mCur->usedTextures[1]) {
+        const TextureInfoGl& t0 = mTextures[mCurTexIds[0]];
+        const TextureInfoGl& t1 = mTextures[mCurTexIds[1]];
+        if (mCur->texFilteringLocation >= 0) {
+            GLint f[2] = { t0.filtering, t1.filtering };
+            glUniform1iv(mCur->texFilteringLocation, 2, f);
+        }
+        if (mCur->texWidthLocation >= 0) {
+            GLint w[2] = { t0.width, t1.width };
+            glUniform1iv(mCur->texWidthLocation, 2, w);
+        }
+        if (mCur->texHeightLocation >= 0) {
+            GLint h[2] = { t0.height, t1.height };
+            glUniform1iv(mCur->texHeightLocation, 2, h);
+        }
+    }
+}
+
+void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
+    if (mDepthTest != (bool)mLastDepthTest || mDepthMask != (bool)mLastDepthMask || mLastDepthTest < 0) {
+        mLastDepthTest = mDepthTest;
+        mLastDepthMask = mDepthMask;
+        if (mDepthTest || mDepthMask) {
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+            glDepthFunc(mDepthTest ? (mDecal ? GL_LEQUAL : GL_LESS) : GL_ALWAYS);
+        } else {
+            glDisable(GL_DEPTH_TEST);
+        }
+    }
+    if (mDecal != (bool)mLastDecal) {
+        mLastDecal = mDecal;
+        if (mDecal) {
+            glPolygonOffset(-2, -2);
+            glEnable(GL_POLYGON_OFFSET_FILL);
+        } else {
+            glPolygonOffset(0, 0);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+    }
+    SetPerDrawUniforms();
+    // client arrays: no buffer object to reallocate for each draw
+    const size_t stride = mCur->numFloats * sizeof(float);
+    size_t pos = 0;
+    for (unsigned i = 0; i < mCur->numAttribs; i++) {
+        if (mCur->attribLocations[i] >= 0) {
+            glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_FLOAT, GL_FALSE, stride, buf + pos);
+        }
+        pos += mCur->attribSizes[i];
+    }
+    glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+}
+
+static const char* kBlitVs = "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv;\n"
+                             "void main() { vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+static const char* kBlitFs = "precision mediump float; varying vec2 vUv; uniform sampler2D uTex;\n"
+                             "void main() { gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0); }\n";
+
+void GfxRenderingAPIGles2::Init() {
+    mFb.resize(1);
+    glDepthFunc(GL_LEQUAL);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_SCISSOR_TEST);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    GLuint v = Compile(GL_VERTEX_SHADER, kBlitVs, "blit vertex");
+    GLuint f = Compile(GL_FRAGMENT_SHADER, kBlitFs, "blit fragment");
+    mBlitProg = glCreateProgram();
+    glAttachShader(mBlitProg, v);
+    glAttachShader(mBlitProg, f);
+    glLinkProgram(mBlitProg);
+    mBlitPos = glGetAttribLocation(mBlitProg, "aPos");
+    mBlitUv = glGetAttribLocation(mBlitProg, "aUv");
+    mBlitTex = glGetUniformLocation(mBlitProg, "uTex");
+    ArmLog("video: GL_VENDOR=%s RENDERER=%s VERSION=%s\n", (const char*)glGetString(GL_VENDOR),
+           (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
+    static GfxRenderingAPIGles2* self;
+    self = this;
+    Fast::gArmPresentHook = [](uint32_t w, uint32_t h) { self->PresentToScreen(w, h); };
+}
+
+int GfxRenderingAPIGles2::CreateFramebuffer() {
+    FramebufferGl fb;
+    glGenTextures(1, &fb.clrbuf);
+    glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    mBoundTex[mActiveUnit < 0 ? 0 : mActiveUnit] = 0;
+    glGenRenderbuffers(1, &fb.rbo);
+    glGenFramebuffers(1, &fb.fbo);
+    mFb.push_back(fb);
+    if (mTextures.size() <= fb.clrbuf) mTextures.resize(fb.clrbuf + 1);
+    return (int)mFb.size() - 1;
+}
+
+void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint32_t h, uint32_t, bool invertY, bool,
+                                                       bool hasDepth, bool) {
+    FramebufferGl& fb = mFb[id];
+    w = std::max(w, 1U);
+    h = std::max(h, 1U);
+    if (id == 0 && fb.fbo == 0) {
+        // the game's screen: an off-screen picture, stretched to the display when presented (CreateFramebuffer's parts)
+        glGenTextures(1, &fb.clrbuf);
+        glGenRenderbuffers(1, &fb.rbo);
+        glGenFramebuffers(1, &fb.fbo);
+        glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (mTextures.size() <= fb.clrbuf) mTextures.resize(fb.clrbuf + 1);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
+    if (fb.width != w || fb.height != h) {
+        glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        mBoundTex[0] = mBoundTex[1] = 0;
+        if (hasDepth) {
+            glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_OES, w, h);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        }
+    } else if (hasDepth && !fb.hasDepth) {
+        glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_OES, w, h);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    }
+    if (hasDepth && !fb.hasDepth) {
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fb.rbo);
+    } else if (!hasDepth && fb.hasDepth) {
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+    }
+    fb.width = w;
+    fb.height = h;
+    fb.hasDepth = hasDepth;
+    fb.invertY = invertY;
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        ArmLog("video: framebuffer %d (%ux%u) incomplete: 0x%x\n", id, w, h, st);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
+}
+
+void GfxRenderingAPIGles2::StartDrawToFramebuffer(int id, float noise) {
+    if (noise != 0.0f) mNoiseScale = 1.0f / noise;
+    glBindFramebuffer(GL_FRAMEBUFFER, mFb[id].fbo);
+    mCurFb = id;
+}
+
+void GfxRenderingAPIGles2::ClearFramebuffer(bool color, bool depth) {
+    glDisable(GL_SCISSOR_TEST);
+    glDepthMask(GL_TRUE);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear((color ? GL_COLOR_BUFFER_BIT : 0) | (depth ? GL_DEPTH_BUFFER_BIT : 0));
+    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    glEnable(GL_SCISSOR_TEST);
+}
+
+void GfxRenderingAPIGles2::ClearDepthRegion(int x, int y, int w, int h) {
+    glScissor(x, y, w, h);
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+}
+
+void GfxRenderingAPIGles2::SelectTextureFb(int id) {
+    SelectTexture(0, mFb[id].clrbuf);
+}
+
+void GfxRenderingAPIGles2::SetTextureFilter(FilteringMode mode) {
+    gfx_texture_cache_clear();
+    mFilter = mode;
+}
+
+// a textured rectangle with the plain shader (copies and the presentation); the caller sets the viewport
+void GfxRenderingAPIGles2::DrawTexturedQuad(GLuint tex, float u0, float v0, float u1, float v1) {
+    const float q[] = { -1, -1, u0, v0, 1, -1, u1, v0, -1, 1, u0, v1, 1, 1, u1, v1 };
+    UnloadShader(mLast);
+    mLast = nullptr;
+    glUseProgram(mBlitProg);
+    glActiveTexture(GL_TEXTURE0);
+    mActiveUnit = 0;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    mBoundTex[0] = tex;
+    glUniform1i(mBlitTex, 0);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    mLastDepthTest = -1;
+    mBlend = -1;
+    glEnableVertexAttribArray(mBlitPos);
+    glEnableVertexAttribArray(mBlitUv);
+    glVertexAttribPointer(mBlitPos, 2, GL_FLOAT, GL_FALSE, 16, q);
+    glVertexAttribPointer(mBlitUv, 2, GL_FLOAT, GL_FALSE, 16, q + 2);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(mBlitPos);
+    glDisableVertexAttribArray(mBlitUv);
+}
+
+void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy0, int sx1, int sy1, int dx0, int dy0,
+                                           int dx1, int dy1) {
+    if (dstId >= (int)mFb.size() || srcId >= (int)mFb.size()) return;
+    const FramebufferGl& src = mFb[srcId];
+    const FramebufferGl& dst = mFb[dstId];
+    if (!src.width || !src.height) return;
+    if (!src.invertY) {
+        int temp = sy1 - sy0;
+        sy1 = src.height - sy0;
+        sy0 = sy1 - temp;
+    }
+    if (src.invertY != dst.invertY) std::swap(sy0, sy1);
+    // a copy to itself can't be sampled: only the other framebuffers' pictures are copied this way
+    if (srcId == dstId) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+    glDisable(GL_SCISSOR_TEST);
+    int vx = std::min(dx0, dx1), vy = std::min(dy0, dy1);
+    glViewport(vx, vy, std::abs(dx1 - dx0), std::abs(dy1 - dy0));
+    float u0 = (float)sx0 / src.width, u1 = (float)sx1 / src.width;
+    float v0 = (float)sy0 / src.height, v1 = (float)sy1 / src.height;
+    if (dx1 < dx0) std::swap(u0, u1);
+    if (dy1 < dy0) std::swap(v0, v1);
+    glDepthMask(GL_FALSE);
+    DrawTexturedQuad(src.clrbuf, u0, v0, u1, v1);
+    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
+    glEnable(GL_SCISSOR_TEST);
+}
+
+void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
+    const FramebufferGl& fb = mFb[0];
+    if (!fb.fbo) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, sw, sh);
+    glDepthMask(GL_FALSE);
+    DrawTexturedQuad(fb.clrbuf, 0, 0, 1, 1);
+    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    glEnable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
+}
+
+void GfxRenderingAPIGles2::ReadFramebufferToCPU(int id, uint32_t w, uint32_t h, uint16_t* out) {
+    if (id >= (int)mFb.size()) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, mFb[id].fbo);
+    std::vector<uint8_t> px((size_t)w * h * 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    for (uint32_t i = 0; i < w * h; i++) {
+        uint8_t r = (px[i * 4 + 0] >> 3) & 0x1F, g = (px[i * 4 + 1] >> 3) & 0x1F, b = (px[i * 4 + 2] >> 3) & 0x1F;
+        out[i] = (r << 11) | (g << 6) | (b << 1) | (px[i * 4 + 3] ? 1 : 0);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
+}
+
+// ES2 can't read the depth buffer back: every point reads as the far plane
+std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
+GfxRenderingAPIGles2::GetPixelDepth(int, const std::set<std::pair<float, float>>& coordinates) {
+    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff> res;
+    for (const auto& c : coordinates) res.emplace(c, 0xFFFC);
+    return res;
+}
+
+} // namespace Fast

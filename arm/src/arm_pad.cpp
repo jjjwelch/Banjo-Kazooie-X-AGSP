@@ -1,0 +1,124 @@
+// arm_pad.cpp -- the console's pads for Banjo-Kazooie: every pad SDL sees is read (all of them are player one),
+// through buttons.txt (arm_padmap.h), and handed to OS_SiService as an N64 pad.
+#include <SDL2/SDL.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "arm_platform.h"
+
+#define MAXSRC 8
+
+typedef struct {
+    SDL_JoystickID id;
+    SDL_GameController* gc;
+    SDL_Joystick* js;
+    int stock;
+    int kind; // K_CONSOLE, K_PS4 or K_PAD: the buttons.txt section
+    int idx;  // SDL's device index (for the log)
+    uint32_t prev;
+} Src;
+
+static Src sSrc[MAXSRC];
+static int sSrcN;
+static int sSeen = -1;
+
+#include "arm_padmap.h"
+
+static int IsStock(int idx) {
+    const char* n = SDL_JoystickNameForIndex(idx);
+    return (n && (strstr(n, "ShanWan") || strstr(n, "Shanwan") || strstr(n, "SHANWAN"))) ||
+           SDL_JoystickGetDeviceVendor(idx) == 0x20bc;
+}
+
+static void CloseSources() {
+    for (int i = 0; i < sSrcN; i++) {
+        if (sSrc[i].gc) SDL_GameControllerClose(sSrc[i].gc);
+        else if (sSrc[i].js) SDL_JoystickClose(sSrc[i].js);
+    }
+    sSrcN = 0;
+}
+
+static void Rescan() {
+    int n = SDL_NumJoysticks();
+    if (!sMapsLoaded) load_maps();
+    CloseSources();
+    for (int i = 0; i < n && sSrcN < MAXSRC; i++) {
+        Src* s = &sSrc[sSrcN];
+        memset(s, 0, sizeof(*s));
+        s->stock = IsStock(i);
+        s->idx = i;
+        s->kind = s->stock ? K_CONSOLE : (SDL_JoystickGetDeviceVendor(i) == 0x054c ? K_PS4 : K_PAD);
+        if (SDL_IsGameController(i)) s->gc = SDL_GameControllerOpen(i);
+        s->js = s->gc ? SDL_GameControllerGetJoystick(s->gc) : SDL_JoystickOpen(i);
+        if (!s->js) continue;
+        s->id = SDL_JoystickInstanceID(s->js);
+        sSrcN++;
+    }
+    if (sSeen != n) {
+        ArmLog("pad: %d joystick(s) seen\n", n);
+        for (int i = 0; i < n; i++) {
+            ArmLog("pad: #%d \"%s\" %04x:%04x is a gamecontroller: %d (%s)\n", i,
+                   SDL_JoystickNameForIndex(i) ? SDL_JoystickNameForIndex(i) : "?", SDL_JoystickGetDeviceVendor(i),
+                   SDL_JoystickGetDeviceProduct(i), SDL_IsGameController(i) ? 1 : 0,
+                   IsStock(i) ? "[console]" : (SDL_JoystickGetDeviceVendor(i) == 0x054c ? "[ps4]" : "[pad]"));
+        }
+        sSeen = n;
+    }
+}
+
+static int Stick(int v, int dead) {
+    int a = abs(v);
+    if (a < dead) return 0;
+    // 0..80 like the N64's stick, from the pad's range past its dead zone
+    int out = (int)((long)(a - dead) * 80 / (32767 - dead));
+    if (out > 80) out = 80;
+    return v < 0 ? -out : out;
+}
+
+// N64 button bits (OSContPad.button)
+enum { N_A = 0x8000, N_B = 0x4000, N_Z = 0x2000, N_START = 0x1000, N_DU = 0x0800, N_DD = 0x0400, N_DL = 0x0200,
+       N_DR = 0x0100, N_L = 0x0020, N_R = 0x0010, N_CU = 0x0008, N_CD = 0x0004, N_CL = 0x0002, N_CR = 0x0001 };
+
+extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
+    static unsigned long long lastCheck;
+    unsigned long long now = ArmNowMs();
+    if (sSeen < 0 || (now - lastCheck > 1000 && SDL_NumJoysticks() != sSrcN && SDL_WasInit(SDL_INIT_JOYSTICK))) {
+        lastCheck = now;
+        if (SDL_WasInit(SDL_INIT_JOYSTICK)) Rescan();
+    }
+    unsigned act = 0;
+    int bx = 0, by = 0;
+    for (int k = 0; k < sSrcN; k++) {
+        const Src* s = &sSrc[k];
+        const Map* m = &sMap[s->kind];
+        log_presses((Src*)s);
+        for (int a = 0; a < NACT; a++) {
+            if (list_down(s, &m->act[a])) act |= sActs[a].mask;
+        }
+        int x, y;
+        src_stick(s, m->stick, &x, &y);
+        if (abs(x) > abs(bx)) bx = x;
+        if (abs(y) > abs(by)) by = y;
+    }
+    unsigned b = 0;
+    if (act & PM_A) b |= N_A;
+    if (act & PM_B) b |= N_B;
+    if (act & PM_Z) b |= N_Z;
+    if (act & PM_L) b |= N_L;
+    if (act & PM_R) b |= N_R;
+    if (act & PM_START) b |= N_START;
+    if (act & PM_CU) b |= N_CU;
+    if (act & PM_CD) b |= N_CD;
+    if (act & PM_CL) b |= N_CL;
+    if (act & PM_CR) b |= N_CR;
+    if (act & PM_DU) b |= N_DU;
+    if (act & PM_DD) b |= N_DD;
+    if (act & PM_DL) b |= N_DL;
+    if (act & PM_DR) b |= N_DR;
+    *buttons = (uint16_t)b;
+    *sx = (int8_t)Stick(bx, 5000);
+    *sy = (int8_t)-Stick(by, 5000);
+}

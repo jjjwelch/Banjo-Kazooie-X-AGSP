@@ -1,0 +1,1 @@
+/* extension prototypes are not needed */
