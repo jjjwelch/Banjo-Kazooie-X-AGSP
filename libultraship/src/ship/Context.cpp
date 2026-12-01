@@ -496,6 +496,9 @@ std::string Context::GetShortName() const {
 
 std::string Context::GetAppBundlePath() {
 #ifdef LUS_XBOX
+#ifdef LUS_ARM
+    return "."; // (the console: the game's folder, SHIP_HOME)
+#endif
     return "D:"; // the title's own directory (the disc, or where it was launched from)
 #endif
 #if defined(__ANDROID__)
@@ -562,6 +565,9 @@ std::string Context::GetAppBundlePath() {
 
 std::string Context::GetAppDirectoryPath(const std::string& appName) {
 #ifdef LUS_XBOX
+#ifdef LUS_ARM
+    return ".";
+#endif
     return "T:"; // the title's persistent storage on the hard disk: config, saves (D: is read-only)
 #endif
 #if defined(__ANDROID__)

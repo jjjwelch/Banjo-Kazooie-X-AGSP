@@ -12,7 +12,7 @@
 
 #include "arm_platform.h"
 
-int SDL_main(int argc, char* argv[]); // Lighthouse's main (src/port/Game.cpp)
+extern "C" int SDL_main(int argc, char* argv[]); // Lighthouse's main (src/port/Game.cpp)
 
 extern "C" {
 double LusXbox_Seconds(void) {

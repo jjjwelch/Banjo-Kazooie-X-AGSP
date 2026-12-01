@@ -13,7 +13,9 @@
 #include <fast/Fast3dWindow.h>
 #include "UI/cvar_prefixes.h"
 #include "UI/enhancementTypes.h"
+#ifndef LUS_ARM
 #include "fast/Fast3dGui.h"
+#endif
 #include "include/functions.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -299,8 +301,10 @@ std::vector<PaletteTextureLoad> paletteTextureLoad = {
 };
 
 void LoadGuiTextures() {
+#ifndef LUS_ARM // (the console has no GUI)
     auto gui = std::dynamic_pointer_cast<Fast::Fast3dGui>(Ship::Context::GetRawInstance()->GetWindow()->GetGui());
     for (const auto entry : paletteTextureLoad) {
         gui->LoadGuiTexture(entry.name, entry.texturePath, entry.palettePath, ImVec4(1, 1, 1, 1));
     }
+#endif
 }

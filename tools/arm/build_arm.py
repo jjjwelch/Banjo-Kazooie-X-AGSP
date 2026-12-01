@@ -62,7 +62,7 @@ def groups():
                      incs=[os.path.join(ARM, "include"), os.path.join(ARM, "src"), os.path.join(B.DEPS, "prism", "src")] + g["incs"])
             g["srcs"].append(gen_shader())
         if g["name"] == "deps":
-            g = dict(g, srcs=g["srcs"] + sorted(glob.glob(os.path.join(B.DEPS, "prism", "src", "prism", "*.cpp"))),
+            g = dict(g, srcs=g["srcs"] + sorted(glob.glob(os.path.join(B.DEPS, "prism", "src", "prism", "*.cpp")) + glob.glob(os.path.join(B.DEPS, "prism", "src", "prism", "utils", "*.c*"))),
                      incs=g["incs"] + [os.path.join(B.DEPS, "prism", "src")])
         gs.append(g)
     return gs
@@ -76,6 +76,8 @@ def main():
     global SDL
     if a.sdl: SDL = a.sdl
     B.generate()
+    for inc in ("lus", "lh"):   # the Xbox's test tools (overlay, black box): not on the console
+        B.write_if_changed(os.path.join(B.GEN, inc, "lusx_debug_config.h"), "#define LUSX_DEBUG_TOOLS 0\n")
     only = a.only.split(",") if a.only else None
     objs, libs, failed = [], [], []
     for g in groups():
