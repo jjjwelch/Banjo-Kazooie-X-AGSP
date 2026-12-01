@@ -127,9 +127,13 @@ constexpr size_t MAX_TRI_BUFFER = 256;
 // set against the others'.
 static bool sXboxProfileRun;
 static inline uint64_t XboxCycles() {
+#ifdef LUS_ARM
+    return arm_rdtsc(); // (the console: the clock, in nanoseconds)
+#else
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
+#endif
 }
 #define XBOX_CYCLES() (sXboxProfileRun ? XboxCycles() : 0)
 static uint64_t sXboxOpCycles[256], sXboxDrawCycles, sXboxImportCycles, sXboxRunCycles, sXboxProfiledCycles;
