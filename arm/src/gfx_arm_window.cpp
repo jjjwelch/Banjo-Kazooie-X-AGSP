@@ -65,7 +65,7 @@ void GfxWindowBackendArm::Init(const char* gameName, const char* apiName, bool, 
     if (mRenderW < 160) mRenderW = 160;
     if (mRenderH < 120) mRenderH = 120;
     ArmLog("video: drawable %dx%d, game picture %ux%u\n", dw, dh, mRenderW, mRenderH);
-    int vs = ArmCfgInt("vsync", 1);
+    int vs = 1; // always on: this display driver rejects the page flips of vsync=0 (-22, every frame)
     if (SDL_GL_SetSwapInterval(vs) != 0) {
         ArmLog("video: swap interval %d refused: %s\n", vs, SDL_GetError());
     }
