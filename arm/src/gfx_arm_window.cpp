@@ -5,6 +5,7 @@
 #include <SDL2/SDL.h>
 #include <spdlog/spdlog.h>
 #include <time.h>
+#include <GLES2/gl2.h>
 
 #include "arm_platform.h"
 
@@ -103,10 +104,27 @@ double GfxWindowBackendArm::GetTime() {
     return (double)NowNs() / 1e9;
 }
 
+// where a frame's wall time goes, logged every 10 s with the frame rate (bk.ini finish=1 also times the GPU alone)
+static double sWork, sBlit, sGpu, sSleep, sSwap, sCpu;
+static int sN;
+static uint64_t sLastEnd, sRep;
+static double CpuMs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+static double sCpuLast;
+
 void GfxWindowBackendArm::SwapBuffersBegin() {
+    static int finish = ArmCfgInt("finish", 0);
+    uint64_t t0 = NowNs(), t1, t2, t3, t4;
+    if (sLastEnd) sWork += (t0 - sLastEnd) / 1e6;
     if (gArmPresentHook) {
         gArmPresentHook(mScreenW, mScreenH);
     }
+    t1 = NowNs();
+    if (finish) glFinish();
+    t2 = NowNs();
     // hold the target rate even when the display swaps faster
     int fps = mTargetFps > 0 ? mTargetFps : 60;
     uint64_t period = 1000000000ull / (uint64_t)fps;
@@ -117,9 +135,21 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
         nanosleep(&ts, nullptr);
         t = NowNs();
     }
+    t3 = t;
     mNextFrameNs += period;
     if (t > mNextFrameNs + 100000000ull) mNextFrameNs = t; // far behind: don't try to catch up
     SDL_GL_SwapWindow((SDL_Window*)mWnd);
+    t4 = NowNs();
+    sLastEnd = t4;
+    sBlit += (t1 - t0) / 1e6; sGpu += (t2 - t1) / 1e6; sSleep += (t3 - t2) / 1e6; sSwap += (t4 - t3) / 1e6;
+    { double c = CpuMs(); if (sCpuLast) sCpu += c - sCpuLast; sCpuLast = c; }
+    sN++;
+    if (!sRep) sRep = t4;
+    if (t4 - sRep >= 10000000000ull) {
+        ArmLog("video: per frame (wall): game+draw %.1f ms (this thread's CPU %.1f), blit %.1f, GPU wait %.1f (finish=%d), sleep %.1f, swap %.1f\n",
+               sWork / sN, sCpu / sN, sBlit / sN, sGpu / sN, finish, sSleep / sN, sSwap / sN);
+        sWork = sBlit = sGpu = sSleep = sSwap = sCpu = 0; sN = 0; sRep = t4;
+    }
     ArmFramePresented();
 }
 

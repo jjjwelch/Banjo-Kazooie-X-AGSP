@@ -473,6 +473,12 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
         pos += mCur->attribSizes[i];
     }
     glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+    {   // bk.ini flushtris=N: hand the GPU what is queued every N triangles, so it works while the CPU builds the rest
+        static int every = ArmCfgInt("flushtris", 0);
+        static int sinceFlush;
+        sinceFlush += (int)tris;
+        if (every > 0 && sinceFlush >= every) { glFlush(); sinceFlush = 0; }
+    }
 }
 
 static const char* kBlitVs = "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv;\n"
