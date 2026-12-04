@@ -2,6 +2,7 @@
 // A 5 ms CPU-time timer interrupts whichever thread is running; the program counter is binned by
 // 16-byte block. Every 30 s the busiest blocks go to the log as "prof: <address in the file> <share>";
 // the addresses are looked up in Banjo-Kazooie.arm.unstripped afterwards.
+#include <stdio.h>
 #include <signal.h>
 #include <sys/time.h>
 #include <ucontext.h>
@@ -60,6 +61,15 @@ extern "C" void ArmProfTick(void) {
     for (int i = 0; i < kSlots; i++)
         if (sSlots[i].key) v.push_back({ sSlots[i].n, sSlots[i].key << 4 });
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    static bool mapsDone = false;
+    if (!mapsDone) {   // which library each address belongs to
+        mapsDone = true;
+        FILE* f = fopen("/proc/self/maps", "r");
+        char line[512];
+        while (f && fgets(line, sizeof line, f))
+            if (strstr(line, " r-xp ")) ArmLog("prof: map %s", line);
+        if (f) fclose(f);
+    }
     ArmLog("prof: %u samples in all (%u not counted); the busiest 16-byte blocks follow\n", sTotal, sLost);
     for (size_t i = 0; i < v.size() && i < 60; i++)
         ArmLog("prof: 0x%08x %u\n", v[i].second, v[i].first);
