@@ -252,6 +252,12 @@ void ControlSchemes_GetRightStick(float dst[2]) {
 static int32_t sJigsawPodiumTTL = 0;
 
 static void ShapeControllerInput(OSContPad* pad) {
+#ifdef LUS_ARM
+    // the console reads its pad itself (arm_pad.cpp, buttons.txt): this reshaping assumes the C buttons come from
+    // the right stick of the control deck and clears the ones that do not
+    (void)pad;
+    return;
+#endif
     // Demo modes feed their own recorded pad; don't reshape live input over it.
     if (IsDemoMode()) {
         return;
