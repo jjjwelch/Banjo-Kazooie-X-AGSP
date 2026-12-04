@@ -5,6 +5,11 @@
 
 #include "core1/joy.h"
 
+#ifdef LUS_ARM
+void ArmLog(const char* fmt, ...);
+extern u32 bainput_enableMask;
+#endif
+
 /* .bss */
 struct
 {
@@ -36,6 +41,15 @@ void bakey_update(void)
     controller_copyDpadButtons(0, &bakey.pressed_count[BUTTON_D_UP]);
     controller_copyFaceButtons(0, &bakey.pressed_count[BUTTON_A]);
 
+#ifdef LUS_ARM
+    {   /* log=1: the C buttons as the game's key state sees them (a press = count 1) */
+        static const s32 cs[4] = { BUTTON_C_LEFT, BUTTON_C_RIGHT, BUTTON_C_UP, BUTTON_C_DOWN };
+        static const char* const cn[4] = { "C-left", "C-right", "C-up", "C-down" };
+        int k;
+        for (k = 0; k < 4; k++)
+            if (bakey.pressed_count[cs[k]] == 1) ArmLog("game: %s pressed (camera-turn mask 0x%x, first-person ok %d)\n", cn[k], (unsigned)bainput_enableMask, (int)can_view_first_person());
+    }
+#endif
     for (i = 0; i < BUTTON_max; i++)
     {
         bakey.prev_state[i] = bakey.state[i];
