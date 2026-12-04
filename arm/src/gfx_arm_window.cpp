@@ -116,7 +116,9 @@ static double CpuMs() {
 }
 static double sCpuLast;
 
+extern "C" void ArmProfTick(void);
 void GfxWindowBackendArm::SwapBuffersBegin() {
+    ArmProfTick();
     static int finish = ArmCfgInt("finish", 0);
     static int experiment = ArmCfgInt("experiment", 0);
     uint64_t t0 = NowNs(), t1, t2, t3, t4, tp;

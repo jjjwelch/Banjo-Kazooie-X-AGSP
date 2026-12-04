@@ -115,6 +115,15 @@ static void getPauseFramebufferSize(int* w, int* h) {
 // Draws the paused frame as the menu's background, edge to edge in widescreen. The capture
 // frame first copies the backbuffer into the pause FB.
 void Framebuffer_DrawPauseBackground(Gfx** gfx, int capture) {
+#ifdef LUS_ARM
+    // The frozen picture shows up as coarse white blocks on the console, so it is off unless bk.ini says pausebg=1
+    // (the menu then sits on black)
+    {
+        extern int ArmCfgInt(const char*, int);
+        static int bg = ArmCfgInt("pausebg", 0);
+        if (!bg) return;
+    }
+#endif
     s32 pauseFb = getPauseFramebufferId();
     if (capture) {
         pauseFb = capturePauseFramebuffer();
