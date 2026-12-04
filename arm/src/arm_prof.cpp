@@ -20,10 +20,20 @@ namespace {
 const int kSlots = 1 << 16;
 struct Slot { volatile uint32_t key; volatile uint32_t n; };
 Slot sSlots[kSlots];
+Slot sCallers[kSlots];   // for samples inside a library: where the program called it from (the link register)
 volatile uint32_t sTotal, sLost;
 
 void OnProf(int, siginfo_t*, void* ctx) {
     uint32_t pc = (uint32_t)((ucontext_t*)ctx)->uc_mcontext.arm_pc;
+    if (pc >= 0x700000u) {   // not in the program itself
+        uint32_t lr = (uint32_t)((ucontext_t*)ctx)->uc_mcontext.arm_lr;
+        uint32_t k = ((lr >> 2) & 0x3fffffffu) | 1u << 31 | ((pc >> 20) & 1u) << 30;
+        uint32_t j = (k * 2654435761u) >> 16;
+        for (int probe = 0; probe < 16; probe++, j = (j + 1) & (kSlots - 1)) {
+            if (sCallers[j].key == k) { sCallers[j].n++; break; }
+            if (sCallers[j].key == 0) { sCallers[j].key = k; sCallers[j].n = 1; break; }
+        }
+    }
     uint32_t key = (pc >> 4) | 1u << 31;
     uint32_t i = (key * 2654435761u) >> 16;
     for (int probe = 0; probe < 16; probe++, i = (i + 1) & (kSlots - 1)) {
@@ -73,4 +83,10 @@ extern "C" void ArmProfTick(void) {
     ArmLog("prof: %u samples in all (%u not counted); the busiest 16-byte blocks follow\n", sTotal, sLost);
     for (size_t i = 0; i < v.size() && i < 60; i++)
         ArmLog("prof: 0x%08x %u\n", v[i].second, v[i].first);
+    std::vector<std::pair<uint32_t, uint32_t>> c;
+    for (int i = 0; i < kSlots; i++)
+        if (sCallers[i].key) c.push_back({ sCallers[i].n, (sCallers[i].key & 0x3fffffffu) << 2 });
+    std::sort(c.begin(), c.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    for (size_t i = 0; i < c.size() && i < 50; i++)
+        ArmLog("prof: from 0x%08x %u\n", c[i].second, c[i].first);
 }
