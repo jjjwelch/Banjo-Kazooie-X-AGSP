@@ -118,7 +118,7 @@ static double sCpuLast;
 
 void GfxWindowBackendArm::SwapBuffersBegin() {
     static int finish = ArmCfgInt("finish", 1);
-    static int experiment = ArmCfgInt("experiment", 1);
+    static int experiment = ArmCfgInt("experiment", 0);
     uint64_t t0 = NowNs(), t1, t2, t3, t4, tp;
     if (sLastEnd) sWork += (t0 - sLastEnd) / 1e6;
     if (finish) glFinish();                       // the game's own picture done on the GPU

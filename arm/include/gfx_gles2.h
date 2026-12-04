@@ -104,7 +104,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     std::vector<FramebufferGl> mFb;
     size_t mCurFb = 0;
     float mNoiseScale = 0.0f;
-    FilteringMode mFilter = FILTER_THREE_POINT;
+    FilteringMode mFilter = FILTER_LINEAR;
     bool mDepthTest = false, mDepthMask = false, mDecal = false;
     int8_t mLastDepthTest = -1, mLastDepthMask = -1, mLastDecal = -1;
     GLuint mBlitProg = 0;

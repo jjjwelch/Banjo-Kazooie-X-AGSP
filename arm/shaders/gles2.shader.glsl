@@ -119,7 +119,11 @@
     uniform float lod_max;
 
     #define TEX_OFFSET(off) @{texture}(tex, texCoord - off / texSize)
+    @if(o_nowrap)
+    #define WRAP(x, low, high) (x)
+    @else
     #define WRAP(x, low, high) mod((x)-(low), (high)-(low)) + (low)
+    @end
 
     float random(in vec3 value) {
         float random = dot(sin(value), vec3(12.9898, 78.233, 37.719));

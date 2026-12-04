@@ -164,7 +164,8 @@ std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex)
         { "o_alpha", cc.opt_alpha },
         { "o_fog", cc.opt_fog },
         { "o_texture_edge", cc.opt_texture_edge },
-        { "o_noise", cc.opt_noise },
+        { "o_noise", cc.opt_noise && ArmCfgInt("noise", 0) != 0 },
+        { "o_nowrap", ArmCfgInt("wrap", 0) == 0 },
         { "o_2cyc", cc.opt_2cyc },
         { "o_alpha_threshold", cc.opt_alpha_threshold },
         { "o_invisible", cc.opt_invisible },
@@ -605,7 +606,10 @@ void GfxRenderingAPIGles2::SelectTextureFb(int id) {
 
 void GfxRenderingAPIGles2::SetTextureFilter(FilteringMode mode) {
     gfx_texture_cache_clear();
-    mFilter = mode;
+    // the GPU's own bilinear filter unless bk.ini filter3=1 asks for the N64's 3-point one (three texture reads a
+    // texel done in the shader: far too much for the Mali-400)
+    static int keep3 = ArmCfgInt("filter3", 0);
+    mFilter = (mode == FILTER_THREE_POINT && !keep3) ? FILTER_LINEAR : mode;
 }
 
 // a textured rectangle with the plain shader (copies and the presentation); the caller sets the viewport
