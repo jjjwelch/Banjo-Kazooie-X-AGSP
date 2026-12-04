@@ -14,6 +14,9 @@
 #include <fast/interpreter.h>
 
 #include "FrameInterpolation.h"
+#ifdef LUS_ARM
+extern "C" int ArmCfgInt(const char* key, int def);
+#endif
 #include "port/Enhancements/Events/Hooks/Events.h"
 #include "port/Nametag/Nametag.h"
 #include "port/OS/OS.h"
@@ -507,6 +510,10 @@ uint32_t GameEngine::GetInterpolationFPS() {
     // Banjo-Kazooie-X: 60, a frame a blank, with the port menu's 60 fps on (the default); the game's own rate, as the
     // N64 drew it, with it off. The frames between ticks are replays of the tick's recording with blended matrices
     // (XboxDrawTick), not the list run again.
+#ifdef LUS_ARM
+    // the console: the game's own rate unless bk.ini fps60=1 (two blended frames a tick: more than the Mali-400 manages)
+    return ArmCfgInt("fps60", 0) ? 60u : (uint32_t)EffectiveLogicFps();
+#endif
     return CVarGetInteger("gLusx.Fps60", 1) ? 60u : (uint32_t)EffectiveLogicFps();
 #endif
     if (CVarGetInteger(CVAR_SETTING("MatchRefreshRate"), 0)) {
