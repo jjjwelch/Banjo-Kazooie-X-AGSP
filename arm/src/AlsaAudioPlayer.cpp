@@ -23,7 +23,7 @@ unsigned sLatencyUs = 160000;
 int sFails;
 unsigned long long sNextTry;
 int sRate = 22000;     // what the game makes
-int sDevRate = 44100;  // what the device is opened at (the sound system's own resampler took 18% of the CPU at 22 kHz)
+int sDevRate = 48000;  // what the device is opened at (the sound system's own resampler took 18% of the CPU at 22 kHz)
 double sPhase;         // upsampling position between the previous input frame and the next
 short sPrev[2];
 
@@ -74,7 +74,7 @@ int TryOpen() {
 
 bool AlsaAudioPlayer::DoInit() {
     sRate = GetSampleRate();
-    sDevRate = ArmCfgInt("audiorate", 44100);
+    sDevRate = ArmCfgInt("audiorate", 48000);
     if (sDevRate < sRate) sDevRate = sRate;
     sLatencyUs = (unsigned)ArmCfgInt("audiolatency", 160000);
     for (int tries = 0; tries < 4; tries++) {
