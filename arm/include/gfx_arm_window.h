@@ -54,4 +54,5 @@ class GfxWindowBackendArm final : public GfxWindowBackend {
 
 // set by the renderer: draws the off-screen picture to the screen (called just before the swap)
 extern void (*gArmPresentHook)(uint32_t screenW, uint32_t screenH);
+extern int gArmExpPhase;   // the speed experiment: 0 as is, 1 16-bit depth, 2 nearest-filter blit, 3 as is again
 } // namespace Fast

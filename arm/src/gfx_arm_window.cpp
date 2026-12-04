@@ -12,6 +12,7 @@
 namespace Fast {
 
 void (*gArmPresentHook)(uint32_t, uint32_t) = nullptr;
+int gArmExpPhase = 0;
 
 static uint64_t NowNs() {
     struct timespec ts;
@@ -105,7 +106,7 @@ double GfxWindowBackendArm::GetTime() {
 }
 
 // where a frame's wall time goes, logged every 10 s with the frame rate (bk.ini finish=1 also times the GPU alone)
-static double sWork, sBlit, sGpu, sSleep, sSwap, sCpu;
+static double sWork, sBlit, sGpu, sPre, sSleep, sSwap, sCpu;
 static int sN;
 static uint64_t sLastEnd, sRep;
 static double CpuMs() {
@@ -116,9 +117,12 @@ static double CpuMs() {
 static double sCpuLast;
 
 void GfxWindowBackendArm::SwapBuffersBegin() {
-    static int finish = ArmCfgInt("finish", 0);
-    uint64_t t0 = NowNs(), t1, t2, t3, t4;
+    static int finish = ArmCfgInt("finish", 1);
+    static int experiment = ArmCfgInt("experiment", 1);
+    uint64_t t0 = NowNs(), t1, t2, t3, t4, tp;
     if (sLastEnd) sWork += (t0 - sLastEnd) / 1e6;
+    if (finish) glFinish();                       // the game's own picture done on the GPU
+    tp = NowNs();
     if (gArmPresentHook) {
         gArmPresentHook(mScreenW, mScreenH);
     }
@@ -141,14 +145,16 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
     SDL_GL_SwapWindow((SDL_Window*)mWnd);
     t4 = NowNs();
     sLastEnd = t4;
-    sBlit += (t1 - t0) / 1e6; sGpu += (t2 - t1) / 1e6; sSleep += (t3 - t2) / 1e6; sSwap += (t4 - t3) / 1e6;
+    sPre += (tp - t0) / 1e6; sBlit += (t1 - tp) / 1e6; sGpu += (t2 - t1) / 1e6; sSleep += (t3 - t2) / 1e6; sSwap += (t4 - t3) / 1e6;
     { double c = CpuMs(); if (sCpuLast) sCpu += c - sCpuLast; sCpuLast = c; }
     sN++;
     if (!sRep) sRep = t4;
     if (t4 - sRep >= 10000000000ull) {
-        ArmLog("video: per frame (wall): game+draw %.1f ms (this thread's CPU %.1f), blit %.1f, GPU wait %.1f (finish=%d), sleep %.1f, swap %.1f\n",
-               sWork / sN, sCpu / sN, sBlit / sN, sGpu / sN, finish, sSleep / sN, sSwap / sN);
-        sWork = sBlit = sGpu = sSleep = sSwap = sCpu = 0; sN = 0; sRep = t4;
+        ArmLog("video: [experiment %d%s] per frame (wall): game+draw %.1f ms (this thread's CPU %.1f), GPU: picture %.1f, blit %.1f, finish %.1f (finish=%d), sleep %.1f, swap %.1f\n",
+               gArmExpPhase, gArmExpPhase == 0 ? " as is" : gArmExpPhase == 1 ? " 16-bit depth" : gArmExpPhase == 2 ? " nearest blit" : " as is again",
+               sWork / sN, sCpu / sN, sPre / sN, sBlit / sN, sGpu / sN, finish, sSleep / sN, sSwap / sN);
+        if (experiment && gArmExpPhase < 3) gArmExpPhase++;
+        sWork = sBlit = sPre = sGpu = sSleep = sSwap = sCpu = 0; sN = 0; sRep = t4;
     }
     ArmFramePresented();
 }

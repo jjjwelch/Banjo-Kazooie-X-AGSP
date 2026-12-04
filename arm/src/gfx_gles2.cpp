@@ -525,6 +525,8 @@ int GfxRenderingAPIGles2::CreateFramebuffer() {
     return (int)mFb.size() - 1;
 }
 
+static GLenum sDepthFmt = GL_DEPTH_COMPONENT24_OES;
+
 void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint32_t h, uint32_t, bool invertY, bool,
                                                        bool hasDepth, bool) {
     FramebufferGl& fb = mFb[id];
@@ -551,12 +553,12 @@ void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint3
         mBoundTex[0] = mBoundTex[1] = 0;
         if (hasDepth) {
             glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_OES, w, h);
+            glRenderbufferStorage(GL_RENDERBUFFER, sDepthFmt, w, h);
             glBindRenderbuffer(GL_RENDERBUFFER, 0);
         }
     } else if (hasDepth && !fb.hasDepth) {
         glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_OES, w, h);
+        glRenderbufferStorage(GL_RENDERBUFFER, sDepthFmt, w, h);
         glBindRenderbuffer(GL_RENDERBUFFER, 0);
     }
     if (hasDepth && !fb.hasDepth) {
@@ -662,6 +664,24 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
 void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
     const FramebufferGl& fb = mFb[0];
     if (!fb.fbo) return;
+    {   // the speed experiment (see gfx_arm_window.cpp): 16-bit depth for a while, a nearest-filter blit for a while
+        static int applied = 0;
+        if (applied != Fast::gArmExpPhase) {
+            applied = Fast::gArmExpPhase;
+            sDepthFmt = applied == 1 ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24_OES;
+            if (fb.hasDepth) {
+                glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
+                glRenderbufferStorage(GL_RENDERBUFFER, sDepthFmt, fb.width, fb.height);
+                glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            }
+            glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
+            GLint f = applied == 2 ? GL_NEAREST : GL_LINEAR;
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            mBoundTex[0] = mBoundTex[1] = 0;
+        }
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, sw, sh);
