@@ -43,6 +43,10 @@ void bakey_update(void)
 
 #ifdef LUS_ARM
     {   /* log=1: the C buttons as the game's key state sees them (a press = count 1) */
+        static int ticks;
+        if (ticks++ % 300 == 0) ArmLog("game: Banjo's key state is running (tick %d)\n", ticks);
+        if (bakey.pressed_count[BUTTON_A] == 1) ArmLog("game: A pressed\n");
+        if (bakey.pressed_count[BUTTON_Z] == 1) ArmLog("game: Z pressed\n");
         static const s32 cs[4] = { BUTTON_C_LEFT, BUTTON_C_RIGHT, BUTTON_C_UP, BUTTON_C_DOWN };
         static const char* const cn[4] = { "C-left", "C-right", "C-up", "C-down" };
         int k;
