@@ -118,6 +118,15 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
     if (act & PM_DD) b |= N_DD;
     if (act & PM_DL) b |= N_DL;
     if (act & PM_DR) b |= N_DR;
+    {   // what the game is given (log=1): the N64 buttons held, whenever they change
+        static unsigned last;
+        if (b != last) {
+            ArmLog("pad: N64 buttons now%s%s%s%s%s%s%s%s%s%s%s (0x%04x)\n", b & N_A ? " A" : "", b & N_B ? " B" : "", b & N_Z ? " Z" : "",
+                   b & N_START ? " Start" : "", b & N_L ? " L" : "", b & N_R ? " R" : "", b & N_CU ? " C-up" : "",
+                   b & N_CD ? " C-down" : "", b & N_CL ? " C-left" : "", b & N_CR ? " C-right" : "", b ? "" : " none", b);
+            last = b;
+        }
+    }
     *buttons = (uint16_t)b;
     *sx = (int8_t)Stick(bx, 5000);
     *sy = (int8_t)-Stick(by, 5000);
