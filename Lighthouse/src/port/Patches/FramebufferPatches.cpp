@@ -130,6 +130,17 @@ void Framebuffer_DrawPauseBackground(Gfx** gfx, int capture) {
         gDPCopyFB((*gfx)++, pauseFb, 0, 0, NULL);
     }
 
+#ifdef LUS_ARM
+    // The frozen picture drawn as a textured rectangle came out as a blocky mosaic on the Mali, so copy it straight
+    // back into the game picture (the copy is what makes the capture, and that is clean). On the capture frame the
+    // scene is on screen already.
+    if (!capture) {
+        gDPCopyFB((*gfx)++, 0, pauseFb, 0, NULL);
+    } else {
+        MirrorPatches_MarkCapture();
+    }
+    return;
+#endif
     int renderW;
     int renderH;
     getPauseFramebufferSize(&renderW, &renderH);
