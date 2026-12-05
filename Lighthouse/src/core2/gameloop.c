@@ -316,6 +316,9 @@ void game_changeMap(enum game_mode_e mode){
              (int)sGameState.map, (int)sGameState.exit, (int)mode);
     LusxDebug_Mark(xbMark);
 #endif
+#ifdef LUS_ARM
+    { extern void ArmLog(const char*, ...); ArmLog("game: map 0x%X > 0x%X exit %d mode %d\n", (int)gsworld_getMap(), (int)sGameState.map, (int)sGameState.exit, (int)mode); }
+#endif
 
     core1_15B30_sendMesg3ToRenderThread();
     sp34 = sGameState.reset_level;
@@ -641,6 +644,9 @@ bool game_update(void) {
         sGameState.unk1A = 0;
     }
     sp1C = gsworld_update();
+#ifdef LUS_ARM
+    if (controller_getStartButton(0) == 1) { extern void ArmLog(const char*, ...); ArmLog("game: Start in map 0x%X mode %d unk0 %d\n", (int)gsworld_getMap(), (int)sGameState.game_mode, (int)sGameState.unk0); }
+#endif
     func_80321C34();
     func_8030ED0C();
     coMusicPlayer_update();
