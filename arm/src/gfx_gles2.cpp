@@ -484,6 +484,11 @@ void GfxRenderingAPIGles2::SetPerDrawUniforms() {
     }
 }
 
+static unsigned ArmFbSample(int w, int h) { // colour sum of a pixel left of the menu in the bound framebuffer
+    unsigned char px[4] = {0,0,0,0};
+    glReadPixels(w / 10, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    return px[0] + px[1] + px[2];
+}
 static int sTraceDraws = 0; // >0: log the draws made after a pause copy back
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     if (sTraceDraws > 0 && sTraceDraws <= 60) {
@@ -494,8 +499,8 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
             mnx = std::min(mnx, f[0] / (f[3] != 0 ? f[3] : 1)); mxx = std::max(mxx, f[0] / (f[3] != 0 ? f[3] : 1));
             mny = std::min(mny, f[1] / (f[3] != 0 ? f[3] : 1)); mxy = std::max(mxy, f[1] / (f[3] != 0 ? f[3] : 1));
         }
-        ArmLog("video: trace draw %d: %zu tris, target %d, depth test %d mask %d blend %d, textures %d%d, x %.2f..%.2f y %.2f..%.2f\n",
-               sTraceDraws, tris, mCurFb, (int)mDepthTest, (int)mDepthMask, (int)mBlend, (int)mCur->usedTextures[0], (int)mCur->usedTextures[1], mnx, mxx, mny, mxy);
+        ArmLog("video: trace draw %d (picture left of the menu before it: %u): %zu tris, target %d, depth test %d mask %d blend %d, textures %d%d, x %.2f..%.2f y %.2f..%.2f\n",
+               sTraceDraws, ArmFbSample(mFb[mCurFb].width, mFb[mCurFb].height), tris, mCurFb, (int)mDepthTest, (int)mDepthMask, (int)mBlend, (int)mCur->usedTextures[0], (int)mCur->usedTextures[1], mnx, mxx, mny, mxy);
         sTraceDraws++;
     }
     if (mDepthTest != (bool)mLastDepthTest || mDepthMask != (bool)mLastDepthMask || mLastDepthTest < 0) {
