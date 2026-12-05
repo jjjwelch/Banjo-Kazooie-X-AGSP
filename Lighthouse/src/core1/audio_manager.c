@@ -417,7 +417,15 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
     audioManager_func_802403F0();
     audioManager_func_8023FFAC();
     if (prev_info) {
+#ifdef LUS_ARM
+        // [arm] Handing the finished buffer to ALSA waits for room in the device's buffer (up to the
+        // whole audio latency), and the game thread stalls behind this lock meanwhile.
+        AudioSync_Unlock();
         ret = osAiSetNextBuffer(prev_info->data, 4 * prev_info->frame_samples);
+        AudioSync_Lock();
+#else
+        ret = osAiSetNextBuffer(prev_info->data, 4 * prev_info->frame_samples);
+#endif
     }
 
 #if VERSION == VERSION_USA_1_0
