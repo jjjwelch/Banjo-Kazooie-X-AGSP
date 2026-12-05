@@ -709,6 +709,7 @@ static void ArmDumpFb(const FramebufferGl& fb, const char* name) {
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
 }
 static int sPauseBackFrames = -1;
+static int sCapFrames = -1, sCapFb = 0;
 static int sPauseBackSrc = 0;
 
 void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy0, int sx1, int sy1, int dx0, int dy0,
@@ -725,6 +726,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     if (src.invertY != dst.invertY) std::swap(sy0, sy1);
     // a copy to itself can't be sampled: only the other framebuffers' pictures are copied this way
     if (srcId == dstId) return;
+    if (sCapFrames >= 0 && sCapFrames < 12 && ArmCfgInt("pausedump", 0) == 2) ArmLog("video: (frame %d after the capture) copy %d -> %d\n", sCapFrames, srcId, dstId);
     if (dstId == 0 && srcId != 0 && ArmCfgInt("pausedump", 0) == 2 && sPauseBackFrames == -1) {
         sPauseBackFrames = 0;
         sPauseBackSrc = srcId;
@@ -762,6 +764,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
             n++;
         }
     }
+    if (dstId >= 4 && srcId == 0 && ArmCfgInt("pausedump", 0) == 2) { sCapFrames = 0; sCapFb = dstId; }
     glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
     glEnable(GL_SCISSOR_TEST);
 }
@@ -786,6 +789,19 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
             glBindTexture(GL_TEXTURE_2D, 0);
             mBoundTex[0] = mBoundTex[1] = 0;
         }
+    }
+    if (sCapFrames >= 0) {
+        if (sCapFrames < 12) {
+            GLint prev = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+            const FramebufferGl& cf = mFb[sCapFb];
+            glBindFramebuffer(GL_FRAMEBUFFER, cf.fbo);
+            std::vector<unsigned char> px((size_t)cf.width * cf.height * 4);
+            glReadPixels(0, 0, cf.width, cf.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            unsigned mx = 0; for (size_t q = 0; q < px.size(); q += 4) mx = std::max<unsigned>(mx, px[q] + px[q+1] + px[q+2]);
+            glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+            ArmLog("video: after the capture, frame %d: framebuffer %d brightest %u (current target %d)\n", sCapFrames, sCapFb, mx, mCurFb);
+        }
+        sCapFrames++;
     }
     if (sPauseBackFrames >= 0) {
         if (++sPauseBackFrames >= 100) sPauseBackFrames = -1;
