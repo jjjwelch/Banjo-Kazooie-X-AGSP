@@ -305,7 +305,9 @@ void joy_update(void)
         // [arm] On the boot logos and the title screen the A button skips just like Start does
         {
             s32 armMap = (s32)gsworld_getMap();
-            if (i == 0 && (armMap == 0x1E || armMap == 0x1F) && (sInputs[i].button & A_BUTTON)) {
+            // the logos (maps 0x1E, 0x1F) and the title screen (map 0x2, which is Spiral Mountain too, so by game mode 7 / 9)
+            s32 armMode = (s32)getGameMode();
+            if (i == 0 && (armMap == 0x1E || armMap == 0x1F || armMode == 7 || armMode == 9) && (sInputs[i].button & A_BUTTON)) {
                 sInputs[i].button |= START_BUTTON;
             }
         }
