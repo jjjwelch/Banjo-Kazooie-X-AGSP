@@ -491,7 +491,7 @@ static unsigned ArmFbSample(int w, int h) { // colour sum of a pixel left of the
 }
 static int sTraceDraws = 0; // >0: log the draws made after a pause copy back
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
-    if (sTraceDraws > 0 && sTraceDraws <= 60) {
+    if (sTraceDraws > 0 && sTraceDraws <= 90) {
         float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
         const size_t fl = mCur->numFloats;
         for (size_t v = 0; v < tris * 3; v++) {
@@ -785,7 +785,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
         unsigned postSrc = ArmFbBrightest(src.fbo, src.width, src.height);
         ArmLog("video: copy back %d: shadow texture %s (valid %d); before: picture %u, saved %u; after: picture %u, saved %u; uv %.2f %.2f %.2f %.2f\n", sBackLogged, (sPauseTexValid ? "used" : "NOT used"), (int)sPauseTexValid, preDst, preSrc, postDst, postSrc, u0, v0, u1, v1);
         sBackLogged++;
-        if (sBackLogged <= 2) sTraceDraws = 1;
+        if (sBackLogged == 5 || sBackLogged == 8) sTraceDraws = 1;
         glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
     }
     glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
