@@ -484,7 +484,20 @@ void GfxRenderingAPIGles2::SetPerDrawUniforms() {
     }
 }
 
+static int sTraceDraws = 0; // >0: log the draws made after a pause copy back
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
+    if (sTraceDraws > 0 && sTraceDraws <= 60) {
+        float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
+        const size_t fl = mCur->numFloats;
+        for (size_t v = 0; v < tris * 3; v++) {
+            const float* f = buf + v * fl;
+            mnx = std::min(mnx, f[0] / (f[3] != 0 ? f[3] : 1)); mxx = std::max(mxx, f[0] / (f[3] != 0 ? f[3] : 1));
+            mny = std::min(mny, f[1] / (f[3] != 0 ? f[3] : 1)); mxy = std::max(mxy, f[1] / (f[3] != 0 ? f[3] : 1));
+        }
+        ArmLog("video: trace draw %d: %zu tris, target %d, depth test %d mask %d blend %d, textures %d%d, x %.2f..%.2f y %.2f..%.2f\n",
+               sTraceDraws, tris, mCurFb, (int)mDepthTest, (int)mDepthMask, (int)mBlend, (int)mCur->usedTextures[0], (int)mCur->usedTextures[1], mnx, mxx, mny, mxy);
+        sTraceDraws++;
+    }
     if (mDepthTest != (bool)mLastDepthTest || mDepthMask != (bool)mLastDepthMask || mLastDepthTest < 0) {
         mLastDepthTest = mDepthTest;
         mLastDepthMask = mDepthMask;
@@ -767,6 +780,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
         unsigned postSrc = ArmFbBrightest(src.fbo, src.width, src.height);
         ArmLog("video: copy back %d: shadow texture %s (valid %d); before: picture %u, saved %u; after: picture %u, saved %u; uv %.2f %.2f %.2f %.2f\n", sBackLogged, (sPauseTexValid ? "used" : "NOT used"), (int)sPauseTexValid, preDst, preSrc, postDst, postSrc, u0, v0, u1, v1);
         sBackLogged++;
+        if (sBackLogged <= 2) sTraceDraws = 1;
         glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
     }
     glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
@@ -833,6 +847,7 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
             mBoundTex[0] = mBoundTex[1] = 0;
         }
     }
+    if (sTraceDraws > 0) { ArmLog("video: trace ends (%d draws)\n", sTraceDraws - 1); sTraceDraws = 0; }
     if (sCapFrames >= 0) {
         if (sCapFrames < 12) {
             GLint prev = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
