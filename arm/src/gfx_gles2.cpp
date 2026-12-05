@@ -1,3 +1,5 @@
+#include <time.h>
+#include <vector>
 // gfx_gles2.cpp -- Fast3D's renderer on OpenGL ES 2.0 for the console's Mali-400. The shader source is
 // arm/shaders/gles2.shader.glsl (prism, as the PC's), embedded at build time (build/gen/gles2_shader.cpp).
 #include "gfx_gles2.h"
@@ -371,9 +373,50 @@ void GfxRenderingAPIGles2::SelectTexture(int tile, uint32_t id) {
     mCurTile = (uint8_t)tile;
 }
 
+// what the video log line reports: time spent inside the GL driver for texture uploads and draws
+unsigned long long gArmGlTexNs, gArmGlDrawNs, gArmGlTexBytes;
+unsigned gArmGlTexN, gArmGlDrawN;
+static inline unsigned long long GlNowNs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
 void GfxRenderingAPIGles2::UploadTexture(const uint8_t* rgba, uint32_t w, uint32_t h) {
     if (!w || !h) return;
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    static const int texfmt = ArmCfgInt("texfmt", 0);   // 1: half-size uploads where nothing is lost visibly
+    unsigned long long t0 = GlNowNs();
+    gArmGlTexN++;
+    bool done = false;
+    if (texfmt) {
+        static std::vector<uint16_t> tmp;
+        const size_t n = (size_t)w * h;
+        bool opaque = true, cutout = true;
+        for (size_t i = 0; i < n && cutout; i++) {
+            const uint8_t a = rgba[i * 4 + 3];
+            if (a != 255) opaque = false;
+            if (a != 255 && a != 0) cutout = false;
+        }
+        if (cutout) {
+            if (tmp.size() < n) tmp.resize(n);
+            if (opaque) {
+                for (size_t i = 0; i < n; i++)
+                    tmp[i] = (uint16_t)(((rgba[i * 4] >> 3) << 11) | ((rgba[i * 4 + 1] >> 2) << 5) | (rgba[i * 4 + 2] >> 3));
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, tmp.data());
+            } else {
+                for (size_t i = 0; i < n; i++)
+                    tmp[i] = (uint16_t)(((rgba[i * 4] >> 3) << 11) | ((rgba[i * 4 + 1] >> 3) << 6) | ((rgba[i * 4 + 2] >> 3) << 1) | (rgba[i * 4 + 3] >> 7));
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, tmp.data());
+            }
+            gArmGlTexBytes += n * 2;
+            done = true;
+        }
+    }
+    if (!done) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        gArmGlTexBytes += (unsigned long long)w * h * 4;
+    }
+    gArmGlTexNs += GlNowNs() - t0;
     if (mTextures.size() <= mCurTexIds[mCurTile]) mTextures.resize(mCurTexIds[mCurTile] + 1);
     mTextures[mCurTexIds[mCurTile]].width = (uint16_t)w;
     mTextures[mCurTexIds[mCurTile]].height = (uint16_t)h;
@@ -473,7 +516,12 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
         }
         pos += mCur->attribSizes[i];
     }
-    glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+    {
+        unsigned long long t0 = GlNowNs();
+        glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+        gArmGlDrawNs += GlNowNs() - t0;
+        gArmGlDrawN++;
+    }
     {   // bk.ini flushtris=N: hand the GPU what is queued every N triangles, so it works while the CPU builds the rest
         static int every = ArmCfgInt("flushtris", 0);
         static int sinceFlush;

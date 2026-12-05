@@ -117,6 +117,8 @@ static double CpuMs() {
 static double sCpuLast;
 
 extern "C" void ArmProfTick(void);
+extern unsigned long long gArmGlTexNs, gArmGlDrawNs, gArmGlTexBytes;
+extern unsigned gArmGlTexN, gArmGlDrawN;
 void GfxWindowBackendArm::SwapBuffersBegin() {
     ArmProfTick();
     static int finish = ArmCfgInt("finish", 0);
@@ -155,6 +157,9 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
         ArmLog("video: [experiment %d%s] per frame (wall): game+draw %.1f ms (this thread's CPU %.1f), GPU: picture %.1f, blit %.1f, finish %.1f (finish=%d), sleep %.1f, swap %.1f\n",
                gArmExpPhase, gArmExpPhase == 0 ? " as is" : gArmExpPhase == 1 ? " 16-bit depth" : gArmExpPhase == 2 ? " nearest blit" : " as is again",
                sWork / sN, sCpu / sN, sPre / sN, sBlit / sN, sGpu / sN, finish, sSleep / sN, sSwap / sN);
+        ArmLog("video: GL driver per frame: %.1f texture uploads taking %.2f ms (%.0f KB), %.1f draws taking %.2f ms\n",
+               (double)gArmGlTexN / sN, gArmGlTexNs / 1e6 / sN, gArmGlTexBytes / 1024.0 / sN, (double)gArmGlDrawN / sN, gArmGlDrawNs / 1e6 / sN);
+        gArmGlTexNs = gArmGlDrawNs = gArmGlTexBytes = 0; gArmGlTexN = gArmGlDrawN = 0;
         if (experiment && gArmExpPhase < 3) gArmExpPhase++;
         sWork = sBlit = sPre = sGpu = sSleep = sSwap = sCpu = 0; sN = 0; sRep = t4;
     }
