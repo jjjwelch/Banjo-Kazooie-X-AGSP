@@ -708,6 +708,10 @@ void GfxRenderingAPIGles2::DrawTexturedQuad(GLuint tex, float u0, float v0, floa
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glDisableVertexAttribArray(mBlitPos);
     glDisableVertexAttribArray(mBlitUv);
+    // give unit 0 back to what the game's draws think is selected there (a sprite drawn next, whose texture the
+    // interpreter believes is still bound, came out as this quad's picture: the egg in the pause menu)
+    glBindTexture(GL_TEXTURE_2D, mCurTexIds[0]);
+    mBoundTex[0] = mCurTexIds[0];
 }
 
 // bk.ini pausedump=2: save a framebuffer's picture as a ppm (for finding the pause menu glitch)
@@ -743,6 +747,9 @@ static int sCapFrames = -1, sCapFb = 0;
 static int sPauseShadowFb = -1;
 static GLuint sPauseTex = 0;
 static bool sPauseTexValid = false;
+static GLuint sLastScene = 0;          // the last finished frame, kept every frame while the pause picture is on
+static bool sLastSceneValid = false;
+static bool sPauseTexUnflipped = false; // rows as the game framebuffer has them (not as the pause framebuffer does)
 extern "C" void ArmGlesSetPauseFb(int id) { sPauseShadowFb = id; }
 static int sPauseBackSrc = 0;
 
@@ -779,6 +786,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     const bool backLog = dstId == 0 && srcId == sPauseShadowFb && ArmCfgInt("pausedump", 0) == 2 && sBackLogged < 8;
     unsigned preSrc = 0, preDst = 0;
     if (backLog) { preSrc = ArmFbBrightest(src.fbo, src.width, src.height); preDst = ArmFbBrightest(dst.fbo, dst.width, dst.height); glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo); }
+    if (dstId == 0 && srcId == sPauseShadowFb && sPauseTexValid && sPauseTexUnflipped) std::swap(v0, v1);
     DrawTexturedQuad((dstId == 0 && srcId == sPauseShadowFb && sPauseTexValid) ? sPauseTex : src.clrbuf, u0, v0, u1, v1);
     if (backLog) {
         unsigned postDst = ArmFbBrightest(dst.fbo, dst.width, dst.height);
@@ -814,30 +822,28 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     if (dstId == sPauseShadowFb && srcId == 0 && dst.width && dst.height) {
         std::vector<unsigned char> px((size_t)dst.width * dst.height * 4);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        // read the picture from the game framebuffer itself, not from the copy: the copy draw samples the game
-        // framebuffer's texture, which on the Mali can still be empty at that moment (the capture came out black)
-        glBindFramebuffer(GL_FRAMEBUFFER, src.fbo);
-        glReadPixels(0, 0, src.width, src.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-        if (src.invertY != dst.invertY) {   // keep the rows the way the pause framebuffer holds them
-            const size_t rowBytes = (size_t)dst.width * 4;
-            std::vector<unsigned char> row(rowBytes);
-            for (int y = 0; y < (int)dst.height / 2; y++) {
-                unsigned char* a = px.data() + y * rowBytes;
-                unsigned char* b = px.data() + ((size_t)dst.height - 1 - y) * rowBytes;
-                memcpy(row.data(), a, rowBytes); memcpy(a, b, rowBytes); memcpy(b, row.data(), rowBytes);
-            }
+        // The picture to freeze is the last finished frame (the N64 copies the frame already in its framebuffer):
+        // this frame's own drawing has just been cleared and holds only part of the screen
+        if (sLastSceneValid && sLastScene) {
+            std::swap(sPauseTex, sLastScene);
+            sLastSceneValid = false;
+            sPauseTexUnflipped = true;
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, src.fbo);
+            glReadPixels(0, 0, src.width, src.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+            if (!sPauseTex) glGenTextures(1, &sPauseTex);
+            glActiveTexture(GL_TEXTURE0); mActiveUnit = 0;
+            glBindTexture(GL_TEXTURE_2D, sPauseTex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dst.width, dst.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            glBindTexture(GL_TEXTURE_2D, mCurTexIds[0]);
+            sPauseTexUnflipped = true;
         }
-        for (size_t q = 3; q < px.size(); q += 4) px[q] = 255;
-        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
-        if (!sPauseTex) glGenTextures(1, &sPauseTex);
-        glBindTexture(GL_TEXTURE_2D, sPauseTex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dst.width, dst.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-        glBindTexture(GL_TEXTURE_2D, 0);
         mBoundTex[0] = mBoundTex[1] = 0;
         sPauseTexValid = true;
     }
@@ -902,6 +908,26 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
             snprintf(nm, sizeof nm, "pause_saved%d.ppm", sPauseBackFrames);
             ArmDumpFb(mFb[sPauseBackSrc], nm);
         }
+    }
+    static const int keepScene = ArmCfgInt("pausebg", 1);
+    if (keepScene && fb.width && fb.height) {
+        if (!sLastScene) {
+            glGenTextures(1, &sLastScene);
+            glActiveTexture(GL_TEXTURE0); mActiveUnit = 0;
+            glBindTexture(GL_TEXTURE_2D, sLastScene);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fb.width, fb.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
+        glActiveTexture(GL_TEXTURE0); mActiveUnit = 0;
+        glBindTexture(GL_TEXTURE_2D, sLastScene);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, fb.width, fb.height);
+        glBindTexture(GL_TEXTURE_2D, mCurTexIds[0]);
+        mBoundTex[0] = mCurTexIds[0];
+        sLastSceneValid = true;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
