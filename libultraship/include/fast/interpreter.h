@@ -589,6 +589,8 @@ class Interpreter {
     float mLodParams[4]{};
     float mLodMax{};
     uint32_t mTileState{};
+    bool mFbBound{};      // a framebuffer was bound as the texture by SetTextureImageFB (kept until the next rectangle)
+    bool mFbKeepSlot0{};  // this draw keeps slot 0's bound framebuffer instead of importing a texture
     struct {
         uint32_t tileState = UINT32_MAX;
         uint32_t modeH;

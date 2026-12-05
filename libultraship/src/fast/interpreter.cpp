@@ -4091,6 +4091,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 mRenderingState.mTextures[0]->first.mip_levels != mipExtraLevels) {
                 mRdp->textures_changed[0] = true;
             }
+            if (i == 0 && mFbKeepSlot0) {
+                mRdp->textures_changed[0] = false; // (the bound framebuffer stays)
+            }
             if (mRdp->textures_changed[i]) {
 #ifdef LUS_XBOX
                 // (TextureCacheLookup flushes, when the bound texture changes)
@@ -5450,7 +5453,15 @@ void Interpreter::GfxDpImageRectangle(int32_t tile, int32_t w, int32_t h, int32_
     }
     mRdp->first_tile_index = tile;
 
+    // the frozen pause picture is bound as a framebuffer texture: importing the (stale) loaded texture over it is
+    // what gave the blocky mosaic
+    mFbKeepSlot0 = mFbBound;
+    mFbBound = false;
+    if (mFbKeepSlot0) {
+        mRdp->textures_changed[0] = false;
+    }
     GfxDrawRectangle(ulx, uly, lrx, lry);
+    mFbKeepSlot0 = false;
     if (saved_tile != tile) {
         mRdp->textures_changed[0] = true;
         mRdp->textures_changed[1] = true;
@@ -6810,6 +6821,7 @@ bool gfx_set_timg_fb_handler_custom(F3DGfx** cmd0) {
     gfx->mRapi->SelectTextureFb((uint32_t)cmd->words.w1);
     gfx->mRdp->textures_changed[0] = false;
     gfx->mRdp->textures_changed[1] = false;
+    gfx->mFbBound = true;
     return false;
 }
 
