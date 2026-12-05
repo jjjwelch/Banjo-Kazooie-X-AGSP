@@ -784,6 +784,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
         unsigned postDst = ArmFbBrightest(dst.fbo, dst.width, dst.height);
         unsigned postSrc = ArmFbBrightest(src.fbo, src.width, src.height);
         ArmLog("video: copy back %d: shadow texture %s (valid %d); before: picture %u, saved %u; after: picture %u, saved %u; uv %.2f %.2f %.2f %.2f\n", sBackLogged, (sPauseTexValid ? "used" : "NOT used"), (int)sPauseTexValid, preDst, preSrc, postDst, postSrc, u0, v0, u1, v1);
+        if (sBackLogged == 3 || sBackLogged == 6) { char nm[48]; snprintf(nm, sizeof nm, "pause_after_copyback%d.ppm", sBackLogged); ArmDumpFb(dst, nm); glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo); }
         sBackLogged++;
         if (sBackLogged == 5 || sBackLogged == 8) sTraceDraws = 1;
         glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
@@ -852,7 +853,7 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
             mBoundTex[0] = mBoundTex[1] = 0;
         }
     }
-    if (sTraceDraws > 0) { ArmLog("video: trace ends (%d draws)\n", sTraceDraws - 1); sTraceDraws = 0; }
+    if (sTraceDraws > 0) { static int tn; char nm[48]; snprintf(nm, sizeof nm, "pause_end_of_frame%d.ppm", tn++); ArmDumpFb(mFb[0], nm); ArmLog("video: trace ends (%d draws)\n", sTraceDraws - 1); sTraceDraws = 0; }
     if (sCapFrames >= 0) {
         if (sCapFrames < 12) {
             GLint prev = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
