@@ -1,3 +1,4 @@
+#include <time.h>
 #include "Engine.h"
 #include <atomic>
 #include <clocale>
@@ -256,6 +257,24 @@ extern "C" void port_releaseRcpTask(void) {
     SendTaskDone();
 }
 
+#ifdef LUS_ARM
+extern "C" void ArmLog(const char*, ...);
+// The main thread's time, logged every 10 s: drawing a task (record, replay, swap) against waiting for the game to hand one over
+static void ArmMainStat(int what, long long ns) {
+    static long long busy, idle, delays, longest, first;
+    static int tasks;
+    if (what == 0) { busy += ns; tasks++; }
+    else { idle += ns; delays++; if (ns > longest) longest = ns; }
+    const long long now = OS_SteadyNs();
+    if (!first) first = now;
+    if (now - first >= 10000000000ll && tasks > 0) {
+        ArmLog("main thread per frame: drawing %.1f ms, waiting for the game %.1f ms (%.1f sleeps of 1 ms, the longest %.1f ms); %d frames\n",
+               busy / 1e6 / tasks, idle / 1e6 / tasks, (double)delays / tasks, longest / 1e6, tasks);
+        busy = idle = delays = longest = 0; tasks = 0; first = now;
+    }
+}
+#endif
+
 namespace {
 
 // This thread plays the RCP: thread5 hands over a task, it runs and raises DP
@@ -283,7 +302,13 @@ int ServiceRcp() {
         return 0;
     }
     sTaskReleased = false;
+#ifdef LUS_ARM
+    const long long armT0 = OS_SteadyNs();
     RenderTask(task->t.data_ptr);
+    ArmMainStat(0, OS_SteadyNs() - armT0);
+#else
+    RenderTask(task->t.data_ptr);
+#endif
     port_releaseRcpTask();
     return 1;
 }
@@ -513,7 +538,28 @@ int SDL_main(int argc, char* argv[]) {
                 ParkGame();
                 continue;
             }
+#ifdef LUS_ARM
+            {
+                static long long wall, cpu, first;
+                static int frames;
+                struct timespec ts;
+                clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+                const long long c0 = ts.tv_sec * 1000000000ll + ts.tv_nsec, w0 = OS_SteadyNs();
+                push_frame();
+                clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+                cpu += ts.tv_sec * 1000000000ll + ts.tv_nsec - c0;
+                wall += OS_SteadyNs() - w0;
+                frames++;
+                if (!first) first = w0;
+                if (OS_SteadyNs() - first >= 10000000000ll) {
+                    ArmLog("game thread per tick: %.1f ms of wall time, %.1f ms of it computing (the rest waiting); %d ticks\n",
+                           wall / 1e6 / frames, cpu / 1e6 / frames, frames);
+                    wall = cpu = 0; frames = 0; first = OS_SteadyNs();
+                }
+            }
+#else
             push_frame();
+#endif
         }
         sGameThreadDone.store(true);
     });
@@ -546,7 +592,13 @@ int SDL_main(int argc, char* argv[]) {
                 SDL_Delay(16);
                 continue;
             }
+#ifdef LUS_ARM
+            const long long armT1 = OS_SteadyNs();
             SDL_Delay(1);
+            ArmMainStat(1, OS_SteadyNs() - armT1);
+#else
+            SDL_Delay(1);
+#endif
         }
     }
     // Ask first, then release: a thread woken before the request is set would just
