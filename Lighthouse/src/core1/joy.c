@@ -210,6 +210,18 @@ void joy_update(void)
     sInputsPrimary.stick_x = sInputs[0].stick_x;
     sInputsPrimary.stick_y = sInputs[0].stick_y;
     sInputsPrimary.button  = sInputs[0].button;
+#ifdef LUS_ARM
+    // [arm] A skips like Start on the boot logos and the title screen (an attract demo, game mode 7, which looks at
+    // the primary copy of the buttons made just above)
+    {
+        s32 armMap = (s32)gsworld_getMap();
+        s32 armMode = (s32)getGameMode();
+        if ((armMap == 0x1E || armMap == 0x1F || armMode == 7 || armMode == 9) && (sInputs[0].button & A_BUTTON)) {
+            sInputs[0].button |= START_BUTTON;
+            sInputsPrimary.button |= START_BUTTON;
+        }
+    }
+#endif
 
     if (getGameMode() == GAME_MODE_6_FILE_PLAYBACK
         || getGameMode() == GAME_MODE_7_ATTRACT_DEMO
