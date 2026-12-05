@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <glob.h>
+#include <unistd.h>
+#include <map>
+#include <dirent.h>
 #include <time.h>
 #include <string>
 #include <vector>
@@ -97,4 +100,54 @@ extern "C" void ArmPerfTick(void) {
     for (const std::string& d : Glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq")) s += " cpu " + ReadFile(d + "/scaling_cur_freq") + "kHz";
     for (const std::string& d : Glob("/sys/class/devfreq/*")) s += " gpu/bus " + ReadFile(d + "/cur_freq") + "Hz";
     ArmLog("perf: speeds now:%s\n", s.c_str());
+    // where the CPU goes: each thread's share of one core over these 10 s (user and kernel time), and the machine's idle time
+    {
+        static std::map<int, std::pair<long, long>> prev;
+        static long long prevNow;
+        static long prevIdle, prevAll;
+        const double secs = prevNow ? (now - prevNow) / 1000.0 : 0;
+        const long hz = sysconf(_SC_CLK_TCK);
+        std::string line;
+        if (DIR* d = opendir("/proc/self/task")) {
+            while (dirent* e = readdir(d)) {
+                int tid = atoi(e->d_name);
+                if (tid <= 0) continue;
+                char path[64], buf[512];
+                snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+                FILE* f = fopen(path, "r");
+                if (!f) continue;
+                size_t n = fread(buf, 1, sizeof buf - 1, f);
+                buf[n] = 0;
+                fclose(f);
+                char* rp = strrchr(buf, ')');
+                if (!rp) continue;
+                long ut = 0, st = 0;
+                // fields after "(comm) ": state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime
+                if (sscanf(rp + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %ld %ld", &ut, &st) != 2) continue;
+                auto it = prev.find(tid);
+                if (secs > 0 && it != prev.end()) {
+                    double u = (ut - it->second.first) * 100.0 / hz / secs, k = (st - it->second.second) * 100.0 / hz / secs;
+                    if (u + k >= 1.0) {
+                        char t[64];
+                        snprintf(t, sizeof t, " [%d: %.0f%% user %.0f%% kernel]", tid, u, k);
+                        line += t;
+                    }
+                }
+                prev[tid] = { ut, st };
+            }
+            closedir(d);
+        }
+        long idle = 0, all = 0;
+        if (FILE* f = fopen("/proc/stat", "r")) {
+            long v[8] = {0};
+            if (fscanf(f, "cpu %ld %ld %ld %ld %ld %ld %ld %ld", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) >= 4) {
+                idle = v[3] + v[4];
+                for (int i = 0; i < 8; i++) all += v[i];
+            }
+            fclose(f);
+        }
+        if (secs > 0 && all > prevAll)
+            ArmLog("perf: threads (of one core each; main thread is %d):%s; machine idle %.0f%%\n", (int)getpid(), line.c_str(), (idle - prevIdle) * 100.0 / (all - prevAll));
+        prevNow = now; prevIdle = idle; prevAll = all;
+    }
 }

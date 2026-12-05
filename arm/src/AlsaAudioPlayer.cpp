@@ -29,7 +29,12 @@ short sPrev[2];
 
 
 int TryOpen() {
-    static const char* names[] = { "default", "plughw:0,0", "hw:0,0" };
+    // bk.ini audiodev: 0 = the sound system's "default" first (it mixes through dmix), 1 = "plughw:0,0" first, 2 = "hw:0,0" first
+    static const int dev = ArmCfgInt("audiodev", 0);
+    static const char* const orders[3][3] = { { "default", "plughw:0,0", "hw:0,0" },
+                                              { "plughw:0,0", "default", "hw:0,0" },
+                                              { "hw:0,0", "plughw:0,0", "default" } };
+    const char* const* names = orders[dev < 0 || dev > 2 ? 0 : dev];
     static void* lib;
     if (!lib) {
         lib = dlopen("libasound.so.2", RTLD_NOW);
