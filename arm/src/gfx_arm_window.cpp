@@ -39,14 +39,24 @@ void GfxWindowBackendArm::Init(const char* gameName, const char* apiName, bool, 
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, ArmCfgInt("windepth", 24)); // the game draws into its own buffer; the window itself needs no depth
     if (SDL_GetDesktopDisplayMode(0, &dm) != 0) {
         dm.w = 640;
         dm.h = 480;
         dm.refresh_rate = 60;
     }
     ArmLog("video: display %dx%d @ %d Hz\n", dm.w, dm.h, dm.refresh_rate);
-    SDL_Window* w = SDL_CreateWindow(gameName, 0, 0, dm.w, dm.h,
+    {   // every screen mode the display offers (the swap copies the whole picture, so a smaller mode would be quicker)
+        int nm = SDL_GetNumDisplayModes(0);
+        for (int i = 0; i < nm && i < 40; i++) {
+            SDL_DisplayMode m;
+            if (SDL_GetDisplayMode(0, i, &m) == 0) ArmLog("video: mode %d: %dx%d @ %d Hz\n", i, m.w, m.h, m.refresh_rate);
+        }
+    }
+    int winW = ArmCfgInt("screenwidth", 0), winH = ArmCfgInt("screenheight", 0);
+    if (winW <= 0 || winH <= 0) { winW = dm.w; winH = dm.h; }
+    else ArmLog("video: asking for a %dx%d screen mode\n", winW, winH);
+    SDL_Window* w = SDL_CreateWindow(gameName, 0, 0, winW, winH,
                                      SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
     if (!w) {
         ArmLog("video: window failed: %s\n", SDL_GetError());
