@@ -260,6 +260,7 @@ extern "C" void port_releaseRcpTask(void) {
 #ifdef LUS_ARM
 extern "C" void ArmLog(const char*, ...);
 extern "C" void ArmMesgDump(void);
+extern "C" void ArmProfGameThread(void);
 // The main thread's time, logged every 10 s: drawing a task (record, replay, swap) against waiting for the game to hand one over
 static void ArmMainStat(int what, long long ns) {
     static long long busy, idle, delays, longest, first;
@@ -534,6 +535,9 @@ int SDL_main(int argc, char* argv[]) {
 
     sGameThread = LHX_THREAD(LHX_THREAD_STACK(256 * 1024)[] {
         tIsGameThread = true;
+#ifdef LUS_ARM
+        ArmProfGameThread();
+#endif
         while (WindowIsRunning()) {
             ThreadWatchdog_Beat(WATCHDOG_GAME_TICK);
             if (sHost != nullptr && sHost->WantsFrame() && func_8023E000() == 0) {
