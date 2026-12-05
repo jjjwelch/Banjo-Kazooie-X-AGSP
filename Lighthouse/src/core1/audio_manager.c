@@ -2,6 +2,10 @@
 #include <ultra64.h>
 #include "core1/core1.h"
 #include "functions.h"
+#ifdef LUS_ARM
+extern long long OS_SteadyNs(void);
+extern void ArmAudioFrameStat(long long lockedNs, long long synthNs);
+#endif
 #include "variables.h"
 #include "version.h"
 //#include "PR/sched.h"
@@ -392,6 +396,9 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
     s32 command_list_len;
     s32 ret;
     f32 pad;
+#ifdef LUS_ARM
+    long long armSynthNs = 0;
+#endif
 
 #if VERSION == VERSION_USA_1_0
     ret = 0;
@@ -401,6 +408,9 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
     // and the game brackets its audio writes with osSetIntMask, which blocks
     // preemption. On PC those brackets map to a lock, and the engine advance
     // here has to take the same one.
+#ifdef LUS_ARM
+    long long armL0 = OS_SteadyNs();
+#endif
     AudioSync_Lock();
 
     outbuffer = (s16 *) osVirtualToPhysical(info->data);
@@ -439,6 +449,12 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
         command_list_end = n_alAudioFrame(audioManager.ACMDList[sCmdBufferIndex], &command_list_len, outbuffer, info->frame_samples);
         port_xboxCost(2, __builtin_ia32_rdtsc() - xbStart);
     }
+#elif defined(LUS_ARM)
+    {
+        long long armS0 = OS_SteadyNs();
+        command_list_end = n_alAudioFrame(audioManager.ACMDList[sCmdBufferIndex], &command_list_len, outbuffer, info->frame_samples);
+        armSynthNs = OS_SteadyNs() - armS0;
+    }
 #else
     command_list_end = n_alAudioFrame(audioManager.ACMDList[sCmdBufferIndex], &command_list_len, outbuffer, info->frame_samples);
 #endif
@@ -458,6 +474,9 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
     } else {
         core1_15B30_addAudioTaskData(audioManager.ACMDList[sCmdBufferIndex], command_list_end, &audioManager.audioReplyMsgQ, OS_MESG_PTR(&info->reply_mesg_data)); // [port] OSMesg is a union on PC
         func_80250650();
+#ifdef LUS_ARM
+        ArmAudioFrameStat(OS_SteadyNs() - armL0, armSynthNs);
+#endif
         AudioSync_Unlock(); // [port]
         sCmdBufferIndex ^= 1;
         return true;

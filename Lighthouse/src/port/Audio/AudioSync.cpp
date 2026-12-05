@@ -49,10 +49,52 @@ extern "C" void AudioSync_Unlock(void) {
     gAudioLock.unlock();
 }
 
+#ifdef LUS_ARM
+extern "C" void ArmLog(const char*, ...);
+extern "C" long long OS_SteadyNs(void);
+namespace {
+std::atomic<long long> sBlockedNs{ 0 }, sMaxBlockedNs{ 0 };
+std::atomic<int> sBlocks{ 0 }, sTakes{ 0 };
+long long sFirstLog = 0;
+void LogLockStats() {
+    long long now = OS_SteadyNs();
+    if (!sFirstLog) sFirstLog = now;
+    if (now - sFirstLog < 10000000000ll) return;
+    sFirstLog = now;
+    ArmLog("audiolock: other threads waited for the audio lock %d times of %d takes, %.1f ms in all, the longest %.1f ms\n",
+           sBlocks.load(), sTakes.load(), sBlockedNs.load() / 1e6, sMaxBlockedNs.load() / 1e6);
+    sBlockedNs = 0; sMaxBlockedNs = 0; sBlocks = 0; sTakes = 0;
+}
+} // namespace
+extern "C" void ArmAudioFrameStat(long long lockedNs, long long synthNs) {
+    static long long l, sy, mx, smx; static int n; static long long first;
+    l += lockedNs; sy += synthNs; n++; if (lockedNs > mx) mx = lockedNs; if (synthNs > smx) smx = synthNs;
+    long long now = OS_SteadyNs();
+    if (!first) first = now;
+    if (now - first >= 10000000000ll && n) {
+        ArmLog("audio frames: %d in 10 s; holding the lock %.2f ms each (longest %.1f), synthesis %.2f ms each (longest %.1f)\n",
+               n, l / 1e6 / n, mx / 1e6, sy / 1e6 / n, smx / 1e6);
+        l = sy = mx = smx = 0; n = 0; first = now;
+    }
+}
+extern "C" void port_audioIntMaskEnter(void) {
+    sTakes++;
+    if (!gAudioLock.try_lock()) {
+        long long t0 = OS_SteadyNs();
+        gAudioLock.lock();
+        long long d = OS_SteadyNs() - t0;
+        sBlocks++; sBlockedNs += d;
+        if (d > sMaxBlockedNs.load()) sMaxBlockedNs = d;
+    }
+    gAudioMaskDepth++;
+    LogLockStats();
+}
+#else
 extern "C" void port_audioIntMaskEnter(void) {
     gAudioLock.lock();
     gAudioMaskDepth++;
 }
+#endif
 
 extern "C" void port_audioIntMaskExit(void) {
     if (gAudioMaskDepth > 0) {
