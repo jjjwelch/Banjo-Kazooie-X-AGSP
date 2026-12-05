@@ -239,7 +239,15 @@ static void XboxDrawTick(Gfx* Commands, int frames) {
             if (!menu && LusxMenu_DrawTestOverlay(wnd->GetRenderingApi())) {
                 XboxAfterPortDrawing(interpreter);
             }
+#ifdef LUS_ARM
+            // bk.ini earlyrelease=1 (the default): the game's next tick starts as soon as the list has been drawn, while this
+            // frame waits for the display (the swap blocks about 20 ms; the game was idle for it and then the draw thread idled
+            // waiting for the next list: two thirds of the frames took 50 ms instead of 33)
+            static const int early = ArmCfgInt("earlyrelease", 1);
+            if (last && (frames > 1 || early)) {
+#else
             if (last && frames > 1) {
+#endif
                 // nothing more of the game's memory is read: the game's next tick can go on while this one's last frame
                 // waits for its blank (as Lighthouse's timed pass)
                 port_releaseRcpTask();
