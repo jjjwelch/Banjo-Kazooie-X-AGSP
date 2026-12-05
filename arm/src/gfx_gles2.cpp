@@ -814,7 +814,21 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     if (dstId == sPauseShadowFb && srcId == 0 && dst.width && dst.height) {
         std::vector<unsigned char> px((size_t)dst.width * dst.height * 4);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, dst.width, dst.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        // read the picture from the game framebuffer itself, not from the copy: the copy draw samples the game
+        // framebuffer's texture, which on the Mali can still be empty at that moment (the capture came out black)
+        glBindFramebuffer(GL_FRAMEBUFFER, src.fbo);
+        glReadPixels(0, 0, src.width, src.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        if (src.invertY != dst.invertY) {   // keep the rows the way the pause framebuffer holds them
+            const size_t rowBytes = (size_t)dst.width * 4;
+            std::vector<unsigned char> row(rowBytes);
+            for (int y = 0; y < (int)dst.height / 2; y++) {
+                unsigned char* a = px.data() + y * rowBytes;
+                unsigned char* b = px.data() + ((size_t)dst.height - 1 - y) * rowBytes;
+                memcpy(row.data(), a, rowBytes); memcpy(a, b, rowBytes); memcpy(b, row.data(), rowBytes);
+            }
+        }
+        for (size_t q = 3; q < px.size(); q += 4) px[q] = 255;
+        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
         if (!sPauseTex) glGenTextures(1, &sPauseTex);
         glBindTexture(GL_TEXTURE_2D, sPauseTex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
