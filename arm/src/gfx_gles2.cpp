@@ -453,7 +453,9 @@ void GfxRenderingAPIGles2::SetViewport(int x, int y, int w, int h) {
     glViewport(x, y, w, h);
 }
 
+static int sScissor[4];   // what the game last asked for, to put back after a region clear
 void GfxRenderingAPIGles2::SetScissor(int x, int y, int w, int h) {
+    sScissor[0] = x; sScissor[1] = y; sScissor[2] = w; sScissor[3] = h;
     glScissor(x, y, w, h);
 }
 
@@ -672,6 +674,9 @@ void GfxRenderingAPIGles2::ClearDepthRegion(int x, int y, int w, int h) {
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT);
     glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    // the interpreter doesn't know the scissor changed: everything drawn after it (the digits of the jiggy counter
+    // and other HUD text) was cut to this small region
+    glScissor(sScissor[0], sScissor[1], sScissor[2], sScissor[3]);
 }
 
 void GfxRenderingAPIGles2::SelectTextureFb(int id) {
