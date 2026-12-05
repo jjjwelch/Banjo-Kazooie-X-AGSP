@@ -85,8 +85,11 @@ static void Terminate() {
     abort();
 }
 
+extern "C" void ArmPerfStart(void);
+extern "C" void ArmPerfRestore(void);
 int main(int argc, char** argv) {
     ArmLogOpen();
+    ArmPerfStart();
     std::set_terminate(Terminate);
     static char arg0[] = "Banjo-Kazooie";
     static char* av[] = { arg0, nullptr };
@@ -98,6 +101,7 @@ int main(int argc, char** argv) {
         if (getcwd(cwd, sizeof(cwd))) setenv("SHIP_HOME", cwd, 0);
     }
     int r = SDL_main(1, av);
+    ArmPerfRestore();
     ArmExitNow();
     return r;
 }

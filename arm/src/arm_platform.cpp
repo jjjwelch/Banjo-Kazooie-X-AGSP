@@ -163,7 +163,9 @@ unsigned long long ArmNowMs(void) {
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+extern "C" void ArmPerfRestore(void);
 void ArmExitNow(void) {
+    ArmPerfRestore();
     ArmLog("exit\n");
     log_flush(1);
     _exit(0);       /* SDL's DRM state is restored by the kernel when the process goes */

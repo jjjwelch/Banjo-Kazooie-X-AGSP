@@ -8,6 +8,7 @@
 #include <GLES2/gl2.h>
 
 #include "arm_platform.h"
+extern "C" void ArmPerfTick(void);
 
 namespace Fast {
 
@@ -121,6 +122,7 @@ extern unsigned long long gArmGlTexNs, gArmGlDrawNs, gArmGlTexBytes;
 extern unsigned gArmGlTexN, gArmGlDrawN;
 void GfxWindowBackendArm::SwapBuffersBegin() {
     ArmProfTick();
+    ArmPerfTick();
     static int finish = ArmCfgInt("finish", 0);
     static int experiment = ArmCfgInt("experiment", 0);
     uint64_t t0 = NowNs(), t1, t2, t3, t4, tp;
