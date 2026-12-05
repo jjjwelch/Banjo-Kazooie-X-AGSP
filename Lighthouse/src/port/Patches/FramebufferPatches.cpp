@@ -12,6 +12,9 @@
 // From Patches.h; declared here because this file's definitions use concrete
 // Gfx/model types where the header declares void*.
 extern "C" void Graphics_RunOnRenderThread(void (*fn)(void*), void* arg);
+#ifdef LUS_ARM
+extern "C" void ArmGlesSetPauseFb(int id);
+#endif
 
 extern "C" {
 
@@ -134,6 +137,7 @@ void Framebuffer_DrawPauseBackground(Gfx** gfx, int capture) {
     // The frozen picture drawn as a textured rectangle came out as a blocky mosaic on the Mali, so copy it straight
     // back into the game picture (the copy is what makes the capture, and that is clean). On the capture frame the
     // scene is on screen already.
+    ArmGlesSetPauseFb(pauseFb);
     if (!capture) {
         gDPCopyFB((*gfx)++, 0, pauseFb, 0, NULL);
     } else {

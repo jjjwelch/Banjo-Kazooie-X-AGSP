@@ -710,6 +710,12 @@ static void ArmDumpFb(const FramebufferGl& fb, const char* name) {
 }
 static int sPauseBackFrames = -1;
 static int sCapFrames = -1, sCapFb = 0;
+// The pause menu's frozen picture. Sampling the pause framebuffer's own texture emptied it on the Mali (it read black
+// from the first copy back), so the capture also keeps a plain copy of the picture in a texture of its own
+static int sPauseShadowFb = -1;
+static GLuint sPauseTex = 0;
+static bool sPauseTexValid = false;
+extern "C" void ArmGlesSetPauseFb(int id) { sPauseShadowFb = id; }
 static int sPauseBackSrc = 0;
 
 void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy0, int sx1, int sy1, int dx0, int dy0,
@@ -741,7 +747,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     if (dx1 < dx0) std::swap(u0, u1);
     if (dy1 < dy0) std::swap(v0, v1);
     glDepthMask(GL_FALSE);
-    DrawTexturedQuad(src.clrbuf, u0, v0, u1, v1);
+    DrawTexturedQuad((dstId == 0 && srcId == sPauseShadowFb && sPauseTexValid) ? sPauseTex : src.clrbuf, u0, v0, u1, v1);
     glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
     {   // bk.ini pausedump=1: say what each copy was and save the copy's picture (for finding the pause menu glitch)
         static int dump = ArmCfgInt("pausedump", 0);
@@ -763,6 +769,22 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
             }
             n++;
         }
+    }
+    if (dstId == sPauseShadowFb && srcId == 0 && dst.width && dst.height) {
+        std::vector<unsigned char> px((size_t)dst.width * dst.height * 4);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, dst.width, dst.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        if (!sPauseTex) glGenTextures(1, &sPauseTex);
+        glBindTexture(GL_TEXTURE_2D, sPauseTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dst.width, dst.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        glBindTexture(GL_TEXTURE_2D, 0);
+        mBoundTex[0] = mBoundTex[1] = 0;
+        sPauseTexValid = true;
     }
     if (dstId >= 4 && srcId == 0 && ArmCfgInt("pausedump", 0) == 2) { sCapFrames = 0; sCapFb = dstId; }
     glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
