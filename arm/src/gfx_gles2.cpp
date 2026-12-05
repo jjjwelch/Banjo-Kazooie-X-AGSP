@@ -629,12 +629,18 @@ void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint3
 }
 
 void GfxRenderingAPIGles2::StartDrawToFramebuffer(int id, float noise) {
+    if (id >= 3 && ArmCfgInt("pausedump", 0) == 2) {
+        static int n; if (n++ < 60) ArmLog("video: draw to framebuffer %d\n", id);
+    }
     if (noise != 0.0f) mNoiseScale = 1.0f / noise;
     glBindFramebuffer(GL_FRAMEBUFFER, mFb[id].fbo);
     mCurFb = id;
 }
 
 void GfxRenderingAPIGles2::ClearFramebuffer(bool color, bool depth) {
+    if (color && mCurFb >= 3 && ArmCfgInt("pausedump", 0) == 2) {
+        static int n; if (n++ < 60) ArmLog("video: CLEAR COLOUR of framebuffer %d\n", mCurFb);
+    }
     glDisable(GL_SCISSOR_TEST);
     glDepthMask(GL_TRUE);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -783,6 +789,18 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
     }
     if (sPauseBackFrames >= 0) {
         if (++sPauseBackFrames >= 100) sPauseBackFrames = -1;
+        if (sPauseBackFrames == 1 || sPauseBackFrames == 3 || sPauseBackFrames == 40) {
+            for (size_t k = 3; k < mFb.size(); k++) {
+                if (!mFb[k].fbo || !mFb[k].width) continue;
+                GLint prev = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+                glBindFramebuffer(GL_FRAMEBUFFER, mFb[k].fbo);
+                std::vector<unsigned char> px((size_t)mFb[k].width * mFb[k].height * 4);
+                glReadPixels(0, 0, mFb[k].width, mFb[k].height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+                unsigned mx = 0; for (size_t q = 0; q < px.size(); q += 4) mx = std::max<unsigned>(mx, px[q] + px[q+1] + px[q+2]);
+                glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+                ArmLog("video: pause frame %d: framebuffer %zu (%ux%u) brightest pixel sum %u\n", sPauseBackFrames, k, mFb[k].width, mFb[k].height, mx);
+            }
+        }
         if (sPauseBackFrames == 3 || sPauseBackFrames == 40) {
             char nm[64];
             snprintf(nm, sizeof nm, "pause_screen%d.ppm", sPauseBackFrames);
