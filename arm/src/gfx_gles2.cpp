@@ -709,6 +709,27 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     glDepthMask(GL_FALSE);
     DrawTexturedQuad(src.clrbuf, u0, v0, u1, v1);
     glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    {   // bk.ini pausedump=1: say what each copy was and save the copy's picture (for finding the pause menu glitch)
+        static int dump = ArmCfgInt("pausedump", 0);
+        static int n;
+        if (dump && dstId != 0 && n < 6) {
+            ArmLog("video: copy %d: framebuffer %d (%dx%d, invertY %d) -> %d (%dx%d, invertY %d); source rect %d,%d-%d,%d; dest rect %d,%d-%d,%d\n",
+                   n, srcId, src.width, src.height, (int)src.invertY, dstId, dst.width, dst.height, (int)dst.invertY,
+                   sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1);
+            const int w = (int)dst.width, h = (int)dst.height;
+            std::vector<unsigned char> px((size_t)w * h * 4);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            char name[64];
+            snprintf(name, sizeof name, "pause_copy%d.ppm", n);
+            if (FILE* f = fopen(name, "wb")) {
+                fprintf(f, "P6\n%d %d\n255\n", w, h);
+                for (int y = h - 1; y >= 0; y--)
+                    for (int x = 0; x < w; x++) fwrite(&px[((size_t)y * w + x) * 4], 1, 3, f);
+                fclose(f);
+            }
+            n++;
+        }
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
     glEnable(GL_SCISSOR_TEST);
 }
