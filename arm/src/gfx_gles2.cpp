@@ -597,6 +597,7 @@ int GfxRenderingAPIGles2::CreateFramebuffer() {
 }
 
 static GLenum sDepthFmt = GL_DEPTH_COMPONENT24_OES;
+static GLenum DepthFmt() { static int d16 = ArmCfgInt("depth16", 0); return d16 ? GL_DEPTH_COMPONENT16 : sDepthFmt; }
 
 void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint32_t h, uint32_t, bool invertY, bool,
                                                        bool hasDepth, bool) {
@@ -624,12 +625,12 @@ void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint3
         mBoundTex[0] = mBoundTex[1] = 0;
         if (hasDepth) {
             glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
-            glRenderbufferStorage(GL_RENDERBUFFER, sDepthFmt, w, h);
+            glRenderbufferStorage(GL_RENDERBUFFER, DepthFmt(), w, h);
             glBindRenderbuffer(GL_RENDERBUFFER, 0);
         }
     } else if (hasDepth && !fb.hasDepth) {
         glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
-        glRenderbufferStorage(GL_RENDERBUFFER, sDepthFmt, w, h);
+        glRenderbufferStorage(GL_RENDERBUFFER, DepthFmt(), w, h);
         glBindRenderbuffer(GL_RENDERBUFFER, 0);
     }
     if (hasDepth && !fb.hasDepth) {
