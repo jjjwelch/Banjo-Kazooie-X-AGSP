@@ -4,7 +4,7 @@
 #include "functions.h"
 #ifdef LUS_ARM
 extern long long OS_SteadyNs(void);
-extern void ArmAudioFrameStat(long long lockedNs, long long synthNs);
+extern void ArmAudioFrameStat(long long lockedNs, long long synthNs, long long sendNs);
 #endif
 #include "variables.h"
 #include "version.h"
@@ -397,7 +397,7 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
     s32 ret;
     f32 pad;
 #ifdef LUS_ARM
-    long long armSynthNs = 0;
+    long long armSynthNs = 0, armSendNs = 0;
 #endif
 
 #if VERSION == VERSION_USA_1_0
@@ -442,7 +442,7 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
         info->frame_samples = sMinFrameSize;
     }
 
-#ifdef LUS_XBOX
+#if defined(LUS_XBOX) && !defined(LUS_ARM)
     {
         // Banjo-Kazooie-X: the synthesis, timed for the log's tick line (FramePacing.cpp)
         unsigned long long xbStart = __builtin_ia32_rdtsc();
@@ -472,10 +472,16 @@ bool audioManager_handleFrameMsg(AudioInfo *info, AudioInfo *prev_info){
         AudioSync_Unlock(); // [port]
         return false;
     } else {
+#ifdef LUS_ARM
+        long long armA0 = OS_SteadyNs();
+#endif
         core1_15B30_addAudioTaskData(audioManager.ACMDList[sCmdBufferIndex], command_list_end, &audioManager.audioReplyMsgQ, OS_MESG_PTR(&info->reply_mesg_data)); // [port] OSMesg is a union on PC
+#ifdef LUS_ARM
+        armSendNs = OS_SteadyNs() - armA0;
+#endif
         func_80250650();
 #ifdef LUS_ARM
-        ArmAudioFrameStat(OS_SteadyNs() - armL0, armSynthNs);
+        ArmAudioFrameStat(OS_SteadyNs() - armL0, armSynthNs, armSendNs);
 #endif
         AudioSync_Unlock(); // [port]
         sCmdBufferIndex ^= 1;

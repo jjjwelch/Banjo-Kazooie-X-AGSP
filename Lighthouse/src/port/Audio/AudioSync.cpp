@@ -66,15 +66,15 @@ void LogLockStats() {
     sBlockedNs = 0; sMaxBlockedNs = 0; sBlocks = 0; sTakes = 0;
 }
 } // namespace
-extern "C" void ArmAudioFrameStat(long long lockedNs, long long synthNs) {
-    static long long l, sy, mx, smx; static int n; static long long first;
-    l += lockedNs; sy += synthNs; n++; if (lockedNs > mx) mx = lockedNs; if (synthNs > smx) smx = synthNs;
+extern "C" void ArmAudioFrameStat(long long lockedNs, long long synthNs, long long sendNs) {
+    static long long l, sy, se, mx, smx; static int n; static long long first;
+    l += lockedNs; sy += synthNs; se += sendNs; n++; if (lockedNs > mx) mx = lockedNs; if (synthNs > smx) smx = synthNs;
     long long now = OS_SteadyNs();
     if (!first) first = now;
     if (now - first >= 10000000000ll && n) {
-        ArmLog("audio frames: %d in 10 s; holding the lock %.2f ms each (longest %.1f), synthesis %.2f ms each (longest %.1f)\n",
-               n, l / 1e6 / n, mx / 1e6, sy / 1e6 / n, smx / 1e6);
-        l = sy = mx = smx = 0; n = 0; first = now;
+        ArmLog("audio frames: %d in 10 s; holding the lock %.2f ms each (longest %.1f), synthesis %.2f ms each (longest %.1f), handing the task over %.2f ms each\n",
+               n, l / 1e6 / n, mx / 1e6, sy / 1e6 / n, smx / 1e6, se / 1e6 / n);
+        l = sy = se = mx = smx = 0; n = 0; first = now;
     }
 }
 extern "C" void port_audioIntMaskEnter(void) {
