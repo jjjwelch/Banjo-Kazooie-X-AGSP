@@ -686,6 +686,25 @@ void GfxRenderingAPIGles2::DrawTexturedQuad(GLuint tex, float u0, float v0, floa
     glDisableVertexAttribArray(mBlitUv);
 }
 
+// bk.ini pausedump=2: save a framebuffer's picture as a ppm (for finding the pause menu glitch)
+static void ArmDumpFb(const FramebufferGl& fb, const char* name) {
+    GLint prev = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
+    const int w = (int)fb.width, h = (int)fb.height;
+    std::vector<unsigned char> px((size_t)w * h * 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    if (FILE* f = fopen(name, "wb")) {
+        fprintf(f, "P6\n%d %d\n255\n", w, h);
+        for (int y = h - 1; y >= 0; y--)
+            for (int x = 0; x < w; x++) fwrite(&px[((size_t)y * w + x) * 4], 1, 3, f);
+        fclose(f);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+}
+static int sPauseBackFrames = -1;
+static int sPauseBackSrc = 0;
+
 void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy0, int sx1, int sy1, int dx0, int dy0,
                                            int dx1, int dy1) {
     if (dstId >= (int)mFb.size() || srcId >= (int)mFb.size()) return;
@@ -700,6 +719,11 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     if (src.invertY != dst.invertY) std::swap(sy0, sy1);
     // a copy to itself can't be sampled: only the other framebuffers' pictures are copied this way
     if (srcId == dstId) return;
+    if (dstId == 0 && srcId != 0 && ArmCfgInt("pausedump", 0) == 2 && sPauseBackFrames == -1) {
+        sPauseBackFrames = 0;
+        sPauseBackSrc = srcId;
+        ArmLog("video: pause copy back: %d -> 0 (%dx%d)\n", srcId, (int)src.width, (int)src.height);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
     glDisable(GL_SCISSOR_TEST);
     int vx = std::min(dx0, dx1), vy = std::min(dy0, dy1);
@@ -755,6 +779,16 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
             glBindTexture(GL_TEXTURE_2D, 0);
             mBoundTex[0] = mBoundTex[1] = 0;
+        }
+    }
+    if (sPauseBackFrames >= 0) {
+        if (++sPauseBackFrames >= 100) sPauseBackFrames = -1;
+        if (sPauseBackFrames == 3 || sPauseBackFrames == 40) {
+            char nm[64];
+            snprintf(nm, sizeof nm, "pause_screen%d.ppm", sPauseBackFrames);
+            ArmDumpFb(mFb[0], nm);
+            snprintf(nm, sizeof nm, "pause_saved%d.ppm", sPauseBackFrames);
+            ArmDumpFb(mFb[sPauseBackSrc], nm);
         }
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
