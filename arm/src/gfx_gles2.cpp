@@ -708,6 +708,16 @@ static void ArmDumpFb(const FramebufferGl& fb, const char* name) {
     }
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
 }
+
+static unsigned ArmFbBrightest(GLuint fbo, int w, int h) {
+    GLint prev = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    std::vector<unsigned char> px((size_t)w * h * 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    unsigned mx = 0; for (size_t q = 0; q < px.size(); q += 4) mx = std::max<unsigned>(mx, px[q] + px[q+1] + px[q+2]);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
+    return mx;
+}
 static int sPauseBackFrames = -1;
 static int sCapFrames = -1, sCapFb = 0;
 // The pause menu's frozen picture. Sampling the pause framebuffer's own texture emptied it on the Mali (it read black
@@ -747,7 +757,18 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     if (dx1 < dx0) std::swap(u0, u1);
     if (dy1 < dy0) std::swap(v0, v1);
     glDepthMask(GL_FALSE);
+    static int sBackLogged = 0;
+    const bool backLog = dstId == 0 && srcId == sPauseShadowFb && ArmCfgInt("pausedump", 0) == 2 && sBackLogged < 8;
+    unsigned preSrc = 0, preDst = 0;
+    if (backLog) { preSrc = ArmFbBrightest(src.fbo, src.width, src.height); preDst = ArmFbBrightest(dst.fbo, dst.width, dst.height); glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo); }
     DrawTexturedQuad((dstId == 0 && srcId == sPauseShadowFb && sPauseTexValid) ? sPauseTex : src.clrbuf, u0, v0, u1, v1);
+    if (backLog) {
+        unsigned postDst = ArmFbBrightest(dst.fbo, dst.width, dst.height);
+        unsigned postSrc = ArmFbBrightest(src.fbo, src.width, src.height);
+        ArmLog("video: copy back %d: shadow texture %s (valid %d); before: picture %u, saved %u; after: picture %u, saved %u; uv %.2f %.2f %.2f %.2f\n", sBackLogged, (sPauseTexValid ? "used" : "NOT used"), (int)sPauseTexValid, preDst, preSrc, postDst, postSrc, u0, v0, u1, v1);
+        sBackLogged++;
+        glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+    }
     glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
     {   // bk.ini pausedump=1: say what each copy was and save the copy's picture (for finding the pause menu glitch)
         static int dump = ArmCfgInt("pausedump", 0);
@@ -821,7 +842,7 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
             glReadPixels(0, 0, cf.width, cf.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
             unsigned mx = 0; for (size_t q = 0; q < px.size(); q += 4) mx = std::max<unsigned>(mx, px[q] + px[q+1] + px[q+2]);
             glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev);
-            ArmLog("video: after the capture, frame %d: framebuffer %d brightest %u (current target %d)\n", sCapFrames, sCapFb, mx, mCurFb);
+            ArmLog("video: after the capture, frame %d: framebuffer %d brightest %u, game picture %u (current target %d)\n", sCapFrames, sCapFb, mx, ArmFbBrightest(mFb[0].fbo, mFb[0].width, mFb[0].height), mCurFb);
         }
         sCapFrames++;
     }
