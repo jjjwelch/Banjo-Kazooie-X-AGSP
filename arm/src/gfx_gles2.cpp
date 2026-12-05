@@ -1,5 +1,10 @@
 #include <time.h>
 #include <vector>
+#include <map>
+static std::map<const void*, std::pair<unsigned long long, unsigned long long>> sPrgIds;
+struct GpuProfRow { double ms; unsigned draws; unsigned long long tris; };
+static std::map<std::string, GpuProfRow> sGpuProf;
+static double sGpuProfLast;
 // gfx_gles2.cpp -- Fast3D's renderer on OpenGL ES 2.0 for the console's Mali-400. The shader source is
 // arm/shaders/gles2.shader.glsl (prism, as the PC's), embedded at build time (build/gen/gles2_shader.cpp).
 #include "gfx_gles2.h"
@@ -329,6 +334,7 @@ ShaderProgram* GfxRenderingAPIGles2::CreateAndLoadNewShader(uint64_t id0, uint64
     LoadShader(prg);
     if (cc.usedTextures[0]) glUniform1i(glGetUniformLocation(p, "uTex0"), 0);
     if (cc.usedTextures[1]) glUniform1i(glGetUniformLocation(p, "uTex1"), 1);
+    sPrgIds[prg] = { (unsigned long long)id0, (unsigned long long)id1 };
     uint64_t dt = ArmNowMs() - t0;
     ArmLog("shader: %016llx %016llx built in %llu ms (%zu floats)\n", (unsigned long long)id0, (unsigned long long)id1,
            (unsigned long long)dt, sNumFloats);
@@ -541,6 +547,30 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     {
         unsigned long long t0 = GlNowNs();
         glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+        static const int gpuprof = ArmCfgInt("gpuprof", 0);
+        if (gpuprof) {   // each draw run to the end on the GPU and timed, by shader and state (slow: a diagnostic)
+            glFinish();
+            double ms = (GlNowNs() - t0) / 1e6;
+            char key[160];
+            auto it = sPrgIds.find(mCur);
+            snprintf(key, sizeof key, "%016llx %016llx blend %d depth %d/%d decal %d fb %d",
+                     it != sPrgIds.end() ? it->second.first : 0, it != sPrgIds.end() ? it->second.second : 0,
+                     (int)mBlend, (int)mDepthTest, (int)mDepthMask, (int)mDecal, mCurFb);
+            GpuProfRow& r = sGpuProf[key]; r.ms += ms; r.draws++; r.tris += tris;
+            if (t0 / 1e6 - sGpuProfLast > 10000) {
+                if (sGpuProfLast) {
+                    std::vector<std::pair<double, std::string>> v;
+                    double tot = 0;
+                    for (auto& kv : sGpuProf) { v.push_back({kv.second.ms, kv.first}); tot += kv.second.ms; }
+                    std::sort(v.rbegin(), v.rend());
+                    ArmLog("gpuprof: 10 s, %.0f ms in all in draws:\n", tot);
+                    for (size_t i = 0; i < v.size() && i < 12; i++) { auto& r2 = sGpuProf[v[i].second];
+                        ArmLog("gpuprof: %6.0f ms %5u draws %7llu tris  %s\n", r2.ms, r2.draws, r2.tris, v[i].second.c_str()); }
+                    sGpuProf.clear();
+                }
+                sGpuProfLast = t0 / 1e6;
+            }
+        }
         gArmGlDrawNs += GlNowNs() - t0;
         gArmGlDrawN++;
     }
