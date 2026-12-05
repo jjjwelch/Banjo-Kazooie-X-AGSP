@@ -31,11 +31,19 @@ s32 globalTimer_getTime(void);
 
 // Vanilla holds back Start-to-skip on the Rareware logo at first boot. This lets it through 30 frames after boot.
 void RegisterSkipBootLogos_Init() {
+#ifdef LUS_ARM
+    // the console: Start skips the Rareware logo at once (vanilla holds it back for a while at first boot)
+#define SKIP_LOGOS_ON 1
+#define SKIP_LOGOS_AFTER 3
+#else
+#define SKIP_LOGOS_ON CVarGetInteger(CVAR_SKIP_BOOT_LOGOS, 0)
+#define SKIP_LOGOS_AFTER 30
+#endif
     COND_VB_SHOULD(VB_CUTSCENE_TRIGGER_UPDATE, EVENT_PRIORITY_NORMAL,
-                   CVarGetInteger(CVAR_SKIP_BOOT_LOGOS, 0) && !port_isRomhack(), {
+                   SKIP_LOGOS_ON && !port_isRomhack(), {
                        // 0x18 is the logo's trigger node.
                        if (va_arg(args, s32) == 0x18 && gsworld_getMap() == MAP_1F_CS_START_RAREWARE &&
-                           globalTimer_getTime() > 30) {
+                           globalTimer_getTime() > SKIP_LOGOS_AFTER) {
                            *should = true;
                        }
                    });

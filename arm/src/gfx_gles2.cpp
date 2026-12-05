@@ -499,7 +499,9 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     if (mDecal != (bool)mLastDecal) {
         mLastDecal = mDecal;
         if (mDecal) {
-            glPolygonOffset(-2, -2);
+            // bk.ini decalunits: how far a decal is pulled toward the camera (the 24-bit depth steps are tiny)
+            static const int units = ArmCfgInt("decalunits", 8);
+            glPolygonOffset(-2, (GLfloat)-units);
             glEnable(GL_POLYGON_OFFSET_FILL);
         } else {
             glPolygonOffset(0, 0);
