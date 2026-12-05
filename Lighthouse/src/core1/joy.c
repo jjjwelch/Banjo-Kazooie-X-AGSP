@@ -301,6 +301,15 @@ void joy_update(void)
         INCREMENT_OR_CLEAR_IF(sHeldFrames[i][JOY_BUTTON_D_DOWN],  sInputs[i].button & D_JPAD);
         INCREMENT_OR_CLEAR_IF(sHeldFrames[i][JOY_BUTTON_D_LEFT],  sInputs[i].button & L_JPAD);
         INCREMENT_OR_CLEAR_IF(sHeldFrames[i][JOY_BUTTON_D_RIGHT], sInputs[i].button & R_JPAD);
+#ifdef LUS_ARM
+        // [arm] On the boot logos and the title screen the A button skips just like Start does
+        {
+            s32 armMap = (s32)gsworld_getMap();
+            if (i == 0 && (armMap == 0x1E || armMap == 0x1F) && (sInputs[i].button & A_BUTTON)) {
+                sInputs[i].button |= START_BUTTON;
+            }
+        }
+#endif
         INCREMENT_OR_CLEAR_IF(sHeldFrames[i][JOY_BUTTON_START],   sInputs[i].button & START_BUTTON);
 
         if (i == 0)

@@ -8,6 +8,9 @@
 
 #include "core2/gc/zoombox.h"
 #include "core2/quiz/storage.h"
+#ifdef LUS_ARM
+extern s32 controller_getStartButton(s32 controllerIdx);
+#endif
 
 
 s32 gSelectedGameNum = -1;
@@ -496,7 +499,11 @@ void gameSelect_update(Actor *this){
                             coMusicPlayer_playMusic(COMUSIC_2C_BUZZER, 22000);
                         }
                     }
+#ifdef LUS_ARM
+                    else if(face_buttons[FACE_BUTTON(BUTTON_A)] == 1 || controller_getStartButton(0) == 1){ // [arm] Start picks a save as well as A
+#else
                     else if(face_buttons[FACE_BUTTON(BUTTON_A)] == 1){//L802C5250
+#endif
                         if(gameFile_isNotEmpty(game_number)){
                             if(randf() < 0.1){
                                 switch(game_number){
