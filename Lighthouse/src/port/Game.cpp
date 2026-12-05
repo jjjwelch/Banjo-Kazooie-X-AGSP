@@ -259,6 +259,7 @@ extern "C" void port_releaseRcpTask(void) {
 
 #ifdef LUS_ARM
 extern "C" void ArmLog(const char*, ...);
+extern "C" void ArmMesgDump(void);
 // The main thread's time, logged every 10 s: drawing a task (record, replay, swap) against waiting for the game to hand one over
 static void ArmMainStat(int what, long long ns) {
     static long long busy, idle, delays, longest, first;
@@ -271,6 +272,7 @@ static void ArmMainStat(int what, long long ns) {
         ArmLog("main thread per frame: drawing %.1f ms, waiting for the game %.1f ms (%.1f sleeps of 1 ms, the longest %.1f ms); %d frames\n",
                busy / 1e6 / tasks, idle / 1e6 / tasks, (double)delays / tasks, longest / 1e6, tasks);
         busy = idle = delays = longest = 0; tasks = 0; first = now;
+        ArmMesgDump();
     }
 }
 #endif

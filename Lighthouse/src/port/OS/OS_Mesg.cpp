@@ -90,10 +90,40 @@ void osCreateMesgQueue(OSMesgQueue* mq, OSMesg* msgBuf, int32_t count) {
     sQueueSync[mq];
 }
 
+
+#ifdef LUS_ARM
+// Where threads wait on message queues (bk.log, every 10 s): the queue, who called, the time blocked
+struct ArmWait { void* mq; void* ra; unsigned long tid; long long ns; int n; int send; };
+static ArmWait sArmWaits[64];
+static void ArmNoteWait(OSMesgQueue* mq, void* ra, long long ns, int send) {
+    const unsigned long tid = (unsigned long)SDL_ThreadID();
+    for (auto& w : sArmWaits) {
+        if (w.n && w.mq == mq && w.ra == ra && w.tid == tid) { w.ns += ns; w.n++; return; }
+    }
+    for (auto& w : sArmWaits) {
+        if (!w.n) { w = { mq, ra, tid, ns, 1, send }; return; }
+    }
+}
+extern "C" void ArmLog(const char*, ...);
+extern "C" void ArmMesgDump(void) {
+    std::lock_guard<std::mutex> lock(sMesgMutex);
+    for (auto& w : sArmWaits) {
+        if (w.n && w.ns > 20000000ll) ArmLog("waits: thread %lx %s queue %p from %p: %.1f ms in %d waits\n", w.tid, w.send ? "sending to" : "receiving from", w.mq, w.ra, w.ns / 1e6, w.n);
+        w = {};
+    }
+}
+#define ARM_WAIT_BEGIN const long long armW0 = OS_SteadyNs();
+#define ARM_WAIT_END(send) if (waitSlot >= 0) ArmNoteWait(mq, __builtin_return_address(0), OS_SteadyNs() - armW0, send);
+#else
+#define ARM_WAIT_BEGIN
+#define ARM_WAIT_END(send)
+#endif
+
 int32_t osSendMesg(OSMesgQueue* mq, OSMesg msg, int32_t flag) {
     std::unique_lock<std::mutex> lock(sMesgMutex);
     QueueSync& sync = SyncFor(mq);
     int waitSlot = -1;
+    ARM_WAIT_BEGIN
     while (mq->validCount >= mq->msgCount) {
         if (flag != OS_MESG_BLOCK || !sync.blockingEnabled) {
             ClearBlockedWait(waitSlot);
@@ -104,6 +134,7 @@ int32_t osSendMesg(OSMesgQueue* mq, OSMesg msg, int32_t flag) {
         }
         sync.notFull.wait(lock);
     }
+    ARM_WAIT_END(1)
     ClearBlockedWait(waitSlot);
     s32 last = (mq->first + mq->validCount) % mq->msgCount;
     mq->msg[last] = msg;
@@ -140,6 +171,7 @@ int32_t osRecvMesg(OSMesgQueue* mq, OSMesg* msg, int32_t flag) {
     std::unique_lock<std::mutex> lock(sMesgMutex);
     QueueSync& sync = SyncFor(mq);
     int waitSlot = -1;
+    ARM_WAIT_BEGIN
     while (mq->validCount == 0) {
         if (flag != OS_MESG_BLOCK || !sync.blockingEnabled) {
             ClearBlockedWait(waitSlot);
@@ -150,6 +182,7 @@ int32_t osRecvMesg(OSMesgQueue* mq, OSMesg* msg, int32_t flag) {
         }
         sync.notEmpty.wait(lock);
     }
+    ARM_WAIT_END(0)
     ClearBlockedWait(waitSlot);
     if (msg != nullptr) {
         *msg = mq->msg[mq->first];
