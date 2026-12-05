@@ -754,6 +754,7 @@ static GLuint sPauseTex = 0;
 static bool sPauseTexValid = false;
 static GLuint sLastScene = 0;          // the last finished frame, kept every frame while the pause picture is on
 static bool sLastSceneValid = false;
+static bool sPauseFrame = false;        // this frame shows the pause menu: it must not become the next frozen picture
 static bool sPauseTexUnflipped = false; // rows as the game framebuffer has them (not as the pause framebuffer does)
 extern "C" void ArmGlesSetPauseFb(int id) { sPauseShadowFb = id; }
 static int sPauseBackSrc = 0;
@@ -772,6 +773,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
     if (src.invertY != dst.invertY) std::swap(sy0, sy1);
     // a copy to itself can't be sampled: only the other framebuffers' pictures are copied this way
     if (srcId == dstId) return;
+    if ((dstId == 0 && srcId == sPauseShadowFb) || (dstId == sPauseShadowFb && srcId == 0)) sPauseFrame = true;
     if (sCapFrames >= 0 && sCapFrames < 12 && ArmCfgInt("pausedump", 0) == 2) ArmLog("video: (frame %d after the capture) copy %d -> %d\n", sCapFrames, srcId, dstId);
     if (dstId == 0 && srcId != 0 && ArmCfgInt("pausedump", 0) == 2 && sPauseBackFrames == -1) {
         sPauseBackFrames = 0;
@@ -915,7 +917,7 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
         }
     }
     static const int keepScene = ArmCfgInt("pausebg", 1);
-    if (keepScene && fb.width && fb.height) {
+    if (keepScene && fb.width && fb.height && !sPauseFrame) {
         if (!sLastScene) {
             glGenTextures(1, &sLastScene);
             glActiveTexture(GL_TEXTURE0); mActiveUnit = 0;
@@ -934,6 +936,7 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
         mBoundTex[0] = mCurTexIds[0];
         sLastSceneValid = true;
     }
+    sPauseFrame = false;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, sw, sh);
