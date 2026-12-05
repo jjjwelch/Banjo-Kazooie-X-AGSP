@@ -264,14 +264,16 @@ extern "C" void ArmProfGameThread(void);
 // The main thread's time, logged every 10 s: drawing a task (record, replay, swap) against waiting for the game to hand one over
 static void ArmMainStat(int what, long long ns) {
     static long long busy, idle, delays, longest, first;
-    static int tasks;
-    if (what == 0) { busy += ns; tasks++; }
+    static int tasks, bucket[5];
+    if (what == 0) { busy += ns; tasks++; bucket[ns < 20000000 ? 0 : ns < 28000000 ? 1 : ns < 33000000 ? 2 : ns < 42000000 ? 3 : 4]++; }
     else { idle += ns; delays++; if (ns > longest) longest = ns; }
     const long long now = OS_SteadyNs();
     if (!first) first = now;
     if (now - first >= 10000000000ll && tasks > 0) {
         ArmLog("main thread per frame: drawing %.1f ms, waiting for the game %.1f ms (%.1f sleeps of 1 ms, the longest %.1f ms); %d frames\n",
                busy / 1e6 / tasks, idle / 1e6 / tasks, (double)delays / tasks, longest / 1e6, tasks);
+        ArmLog("main thread draw times: under 20 ms %d, 20-28 %d, 28-33 %d, 33-42 %d, over 42 %d\n", bucket[0], bucket[1], bucket[2], bucket[3], bucket[4]);
+        for (int i = 0; i < 5; i++) bucket[i] = 0;
         busy = idle = delays = longest = 0; tasks = 0; first = now;
         ArmMesgDump();
     }
