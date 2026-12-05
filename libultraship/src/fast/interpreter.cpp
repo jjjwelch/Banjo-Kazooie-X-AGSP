@@ -4071,6 +4071,21 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         effective_tile[i] = tile;
 
         if (comb->usedTextures[i]) {
+            // Each slot re-imports when the tile it reads changed since this slot was last imported. In a mip pair
+            // slot 1 reads slot 0's tile, but loads only mark the slot of the tile they were made for, so slot 1
+            // kept whatever the previous draw had left there (the grey gravel where the soil should be)
+            {
+                static uint32_t sSlotTile[2] = { ~0u, ~0u };
+                if (sSlotTile[i] != tile) {
+                    mRdp->textures_changed[i] = true;
+                    sSlotTile[i] = tile;
+                }
+                if (i == 1 && tile == effective_tile[0] && mRenderingState.mTextures[0] != nullptr &&
+                    (mRenderingState.mTextures[1] == nullptr ||
+                     mRenderingState.mTextures[1]->first.texture_addr != mRenderingState.mTextures[0]->first.texture_addr)) {
+                    mRdp->textures_changed[1] = true;
+                }
+            }
             // A texture with and without its chain are separate cache entries
             if (i == 0 && mRenderingState.mTextures[0] != nullptr &&
                 mRenderingState.mTextures[0]->first.mip_levels != mipExtraLevels) {
