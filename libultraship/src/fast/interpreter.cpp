@@ -80,6 +80,13 @@ std::stack<std::string> currentDir;
 #define TEXTURE_CACHE_MAX_SIZE 1024
 #endif
 
+#ifdef LUS_ARM
+// why a draw was cut short (the log's "draws cut by" line): what changed while triangles waited
+static unsigned sCutWhy[8];
+#define CUTWHY(k) do { if (mBufVboLen > 0) sCutWhy[k]++; } while (0)
+#else
+#define CUTWHY(k) do {} while (0)
+#endif
 namespace Fast {
 
 static UcodeHandlers ucode_handler_index = ucode_f3dex2;
@@ -1667,6 +1674,7 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         // the GPU's batch ends only when the bound texture changes (GfxSpTri1 flushed before every
         // import, so every G_SETTILE of a model's repeated texture cut a draw)
         if (*n != &*it) {
+            CUTWHY(0);
             Flush();
         }
 #endif
@@ -1710,6 +1718,7 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
     node->second.lru_location = mTextureCache.lru.insert(mTextureCache.lru.end(), { it });
 
 #ifdef LUS_XBOX
+    CUTWHY(1);
     Flush(); // a new texture: the batch so far drawn with the one bound
 #endif
     mRapi->SelectTexture(i, texture_id);
@@ -4272,6 +4281,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     bool depth_mask = (mRdp->other_mode_l & Z_UPD) == Z_UPD;
     uint8_t depth_test_and_mask = (depth_test ? 1 : 0) | (depth_mask ? 2 : 0);
     if (depth_test_and_mask != mRenderingState.depth_test_and_mask) {
+        CUTWHY(5);
         Flush();
         mRapi->SetDepthTestAndMask(depth_test, depth_mask);
         mRenderingState.depth_test_and_mask = depth_test_and_mask;
@@ -4279,6 +4289,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     bool zmode_decal = (mRdp->other_mode_l & ZMODE_DEC) == ZMODE_DEC;
     if (zmode_decal != mRenderingState.decal_mode) {
+        CUTWHY(6);
         Flush();
         mRapi->SetZmodeDecal(zmode_decal);
         mRenderingState.decal_mode = zmode_decal;
@@ -4583,6 +4594,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             bool linear_filter = (mRdp->other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT;
             if (linear_filter != mRenderingState.mTextures[i]->second.linear_filter ||
                 cms != mRenderingState.mTextures[i]->second.cms || cmt != mRenderingState.mTextures[i]->second.cmt) {
+                CUTWHY(2);
                 Flush();
 
                 // Set the same sampler params on the blended texture. Needed for opengl.
@@ -4604,18 +4616,21 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             LookupOrCreateShaderProgram(comb->shader_id0, comb->shader_id1 | tm * SHADER_OPT(TEXEL0_CLAMP_S));
     }
     if (prg != mRenderingState.mShaderProgram) {
+        CUTWHY(3);
         Flush();
         mRapi->UnloadShader(mRenderingState.mShaderProgram);
         mRapi->LoadShader(prg);
         mRenderingState.mShaderProgram = prg;
     }
     if (use_alpha != mRenderingState.alpha_blend) {
+        CUTWHY(4);
         Flush();
         mRapi->SetUseAlpha(use_alpha);
         mRenderingState.alpha_blend = use_alpha;
     }
 #ifdef LUS_XBOX
     if (alphaRef != mRenderingState.alpha_ref) {
+        CUTWHY(7);
         Flush();
         mRapi->SetAlphaThreshold(alphaRef);
         mRenderingState.alpha_ref = alphaRef;
@@ -8285,6 +8300,14 @@ static void XboxLogProfile(uint64_t hwTriangles, uint64_t litTriangles, uint64_t
                 (double)(sTexLookups - sTexHits) / sXboxRuns, sTexMissCycles / opMs, (double)sTexEvicts / sXboxRuns, (size_t)TEXTURE_CACHE_MAX_SIZE);
     sTexLookups = sTexHits = sTexEvicts = 0;
     sTexMissCycles = 0;
+#ifdef LUS_ARM
+    SPDLOG_INFO("lus-x: draws cut by (a frame): another texture {:.1f}, a new texture {:.1f}, filter or wrap {:.1f}, shader {:.1f}, "
+                "blend {:.1f}, depth {:.1f}, decal {:.1f}, alpha test {:.1f}",
+                (double)sCutWhy[0] / sXboxRuns, (double)sCutWhy[1] / sXboxRuns, (double)sCutWhy[2] / sXboxRuns,
+                (double)sCutWhy[3] / sXboxRuns, (double)sCutWhy[4] / sXboxRuns, (double)sCutWhy[5] / sXboxRuns,
+                (double)sCutWhy[6] / sXboxRuns, (double)sCutWhy[7] / sXboxRuns);
+    memset(sCutWhy, 0, sizeof(sCutWhy));
+#endif
     memset(sXboxOpCycles, 0, sizeof(sXboxOpCycles));
     memset(sXboxOpCount, 0, sizeof(sXboxOpCount));
     sXboxDrawCycles = sXboxImportCycles = sXboxRunCycles = sXboxHwDrawCycles = sXboxProfiledCycles = 0;

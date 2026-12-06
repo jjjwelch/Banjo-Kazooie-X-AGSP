@@ -232,27 +232,44 @@ int GfxRenderingAPIGles2::GetMaxTextureSize() {
     return v;
 }
 
-void GfxRenderingAPIGles2::UnloadShader(ShaderProgram* old) {
-    if (old != nullptr && old == mLast) {
-        for (unsigned i = 0; i < old->numAttribs; i++) {
-            if (old->attribLocations[i] >= 0) glDisableVertexAttribArray(old->attribLocations[i]);
-        }
-        mLast = nullptr;
+void GfxRenderingAPIGles2::DisableAllAttribs() {
+    for (unsigned b = 0; b < 32; b++) {
+        if (mAttribMask & (1u << b)) glDisableVertexAttribArray(b);
     }
+    mAttribMask = 0;
+}
+
+void GfxRenderingAPIGles2::UnloadShader(ShaderProgram* old) {
+    // no GL calls: the next LoadShader turns on only the arrays it needs that are off, and off those it doesn't use
+    // (the interpreter unloads and loads at every shader change, and most of the arrays are the same)
+    if (old != nullptr && old == mLast) mLast = nullptr;
 }
 
 void GfxRenderingAPIGles2::LoadShader(ShaderProgram* prg) {
     mCur = prg;
     if (prg != mLast) {
-        if (mLast) UnloadShader(mLast);
         glUseProgram(prg->program);
+        uint32_t need = 0;
         for (unsigned i = 0; i < prg->numAttribs; i++) {
-            if (prg->attribLocations[i] >= 0) glEnableVertexAttribArray(prg->attribLocations[i]);
+            if (prg->attribLocations[i] >= 0 && prg->attribLocations[i] < 32) need |= 1u << prg->attribLocations[i];
         }
+        const uint32_t off = mAttribMask & ~need, on = need & ~mAttribMask;
+        for (unsigned b = 0; b < 32; b++) {
+            if (off & (1u << b)) glDisableVertexAttribArray(b);
+            else if (on & (1u << b)) glEnableVertexAttribArray(b);
+        }
+        mAttribMask = need;
         mLast = prg;
     }
-    glUniform1i(prg->frameCountLocation, (GLint)mFrameCount);
-    glUniform1f(prg->noiseScaleLocation, mNoiseScale);
+    if (!prg->uniValid || prg->lastFrame != mFrameCount) {
+        if (prg->frameCountLocation >= 0) glUniform1i(prg->frameCountLocation, (GLint)mFrameCount);
+        prg->lastFrame = mFrameCount;
+    }
+    if (!prg->uniValid || prg->lastNoise != mNoiseScale) {
+        if (prg->noiseScaleLocation >= 0) glUniform1f(prg->noiseScaleLocation, mNoiseScale);
+        prg->lastNoise = mNoiseScale;
+    }
+    prg->uniValid = true;
 }
 
 static GLuint Compile(GLenum type, const std::string& src, const char* what) {
@@ -363,7 +380,7 @@ void GfxRenderingAPIGles2::ShaderGetInfo(ShaderProgram* prg, uint8_t* numInputs,
 }
 
 void GfxRenderingAPIGles2::ClearShaderCache() {
-    UnloadShader(mLast);
+    DisableAllAttribs();
     for (auto& [key, prg] : mPool) glDeleteProgram(prg.program);
     mPool.clear();
     mCur = mLast = nullptr;
@@ -488,18 +505,29 @@ void GfxRenderingAPIGles2::SetPerDrawUniforms() {
     if (mCur->usedTextures[0] || mCur->usedTextures[1]) {
         const TextureInfoGl& t0 = mTextures[mCurTexIds[0]];
         const TextureInfoGl& t1 = mTextures[mCurTexIds[1]];
-        if (mCur->texFilteringLocation >= 0) {
+        ShaderProgram* p = mCur;
+        if (p->texFilteringLocation >= 0) {
             GLint f[2] = { t0.filtering, t1.filtering };
-            glUniform1iv(mCur->texFilteringLocation, 2, f);
+            if (p->lastTexF[0] != f[0] || p->lastTexF[1] != f[1] || !p->texKnown) {
+                glUniform1iv(p->texFilteringLocation, 2, f);
+                p->lastTexF[0] = f[0]; p->lastTexF[1] = f[1];
+            }
         }
-        if (mCur->texWidthLocation >= 0) {
+        if (p->texWidthLocation >= 0) {
             GLint w[2] = { t0.width, t1.width };
-            glUniform1iv(mCur->texWidthLocation, 2, w);
+            if (p->lastTexW[0] != w[0] || p->lastTexW[1] != w[1] || !p->texKnown) {
+                glUniform1iv(p->texWidthLocation, 2, w);
+                p->lastTexW[0] = w[0]; p->lastTexW[1] = w[1];
+            }
         }
-        if (mCur->texHeightLocation >= 0) {
+        if (p->texHeightLocation >= 0) {
             GLint h[2] = { t0.height, t1.height };
-            glUniform1iv(mCur->texHeightLocation, 2, h);
+            if (p->lastTexH[0] != h[0] || p->lastTexH[1] != h[1] || !p->texKnown) {
+                glUniform1iv(p->texHeightLocation, 2, h);
+                p->lastTexH[0] = h[0]; p->lastTexH[1] = h[1];
+            }
         }
+        p->texKnown = true;
     }
 }
 
@@ -884,7 +912,7 @@ void GfxRenderingAPIGles2::SetTextureFilter(FilteringMode mode) {
 // a textured rectangle with the plain shader (copies and the presentation); the caller sets the viewport
 void GfxRenderingAPIGles2::DrawTexturedQuad(GLuint tex, float u0, float v0, float u1, float v1) {
     const float q[] = { -1, -1, u0, v0, 1, -1, u1, v0, -1, 1, u0, v1, 1, 1, u1, v1 };
-    UnloadShader(mLast);
+    DisableAllAttribs();
     mLast = nullptr;
     glUseProgram(mBlitProg);
     glActiveTexture(GL_TEXTURE0);

@@ -22,6 +22,11 @@ struct ShaderProgram {
     uint8_t attribSizes[16];
     uint8_t numAttribs;
     GLint frameCountLocation, noiseScaleLocation, texWidthLocation, texHeightLocation, texFilteringLocation;
+    // what the program's uniforms last held (they stay in the program): a draw sends only what changed
+    bool uniValid, texKnown;
+    unsigned lastFrame;
+    float lastNoise;
+    GLint lastTexF[2], lastTexW[2], lastTexH[2];
 };
 
 struct FramebufferGl {
@@ -110,6 +115,8 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     std::map<std::pair<uint64_t, uint64_t>, ShaderProgram> mPool;
     ShaderProgram* mCur = nullptr;
     ShaderProgram* mLast = nullptr;
+    uint32_t mAttribMask = 0;   // the vertex attribute arrays now enabled
+    void DisableAllAttribs();
     uint32_t mFrameCount = 0;
     std::vector<FramebufferGl> mFb;
     size_t mCurFb = 0;
