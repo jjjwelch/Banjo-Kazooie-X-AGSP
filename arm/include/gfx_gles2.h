@@ -79,7 +79,15 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) override;
     void* GetFramebufferTextureId(int fbId) override { return (void*)(uintptr_t)mFb[fbId].clrbuf; }
     void SelectTextureFb(int fbId) override;
-    void DeleteTexture(uint32_t texId) override { glDeleteTextures(1, &texId); }
+    void DeleteTexture(uint32_t texId) override {
+        // the driver unbinds a deleted texture; the records of what is bound must follow, or the id (handed out again by
+        // glGenTextures) is taken for still bound, the new picture is uploaded to whatever is bound, and the draws
+        // sample another texture or none: wrong, magnified and black textures after a level's textures were cleared
+        glDeleteTextures(1, &texId);
+        for (GLuint& b : mBoundTex) if (b == texId) b = 0;
+        for (GLuint& c : mCurTexIds) if (c == texId) c = 0;
+        if (texId < mTextures.size()) mTextures[texId] = TextureInfoGl();
+    }
     void SetTextureFilter(FilteringMode mode) override;
     FilteringMode GetTextureFilter() override { return mFilter; }
     void SetSrgbMode() override {}
