@@ -162,6 +162,39 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
     if (t > mNextFrameNs + 100000000ull) mNextFrameNs = t; // far behind: don't try to catch up
     SDL_GL_SwapWindow((SDL_Window*)mWnd);
     t4 = NowNs();
+    {   // bk.ini dynres=1: the game's picture gets smaller (never below dynmin wide) while frames run late, and grows back
+        // when they have been on time for a while; the screen always shows it stretched to fill
+        static const int dyn = ArmCfgInt("dynres", 0);
+        static const int dynMin = ArmCfgInt("dynmin", 512);
+        static const int maxW = (int)mRenderW, maxH = (int)mRenderH;
+        static int level, frames, late, holdOff = 150, lastChange, lastUp = -100000, total, upBackoff = 1;
+        static uint64_t prevEnd;
+        if (dyn && prevEnd) {
+            double per = (t4 - prevEnd) / 1e6;
+            total++; frames++;
+            if (per > 36.0) late++;
+            if (frames >= 45) {
+                int curW = (int)mRenderW;
+                int minW = dynMin < 160 ? 160 : dynMin;
+                if (late * 4 > frames && curW > minW && total > holdOff) {          // over a quarter of the frames late
+                    level++;
+                    int w = maxW - 32 * level; if (w < minW) { w = minW; level = (maxW - minW + 31) / 32; }
+                    mRenderW = (uint32_t)w; mRenderH = (uint32_t)(w * maxH / maxW);
+                    ArmLog("video: dynres: %d of %d frames late, picture now %ux%u\n", late, frames, mRenderW, mRenderH);
+                    if (total - lastUp < 900) upBackoff = upBackoff < 8 ? upBackoff * 2 : 8; // grew back and got late again: wait longer
+                    lastChange = total;
+                } else if (late == 0 && curW < maxW && total - lastChange > 450 * upBackoff) { // 15 s on time (more after a failed try)
+                    level--;
+                    int w = maxW - 32 * level; if (w > maxW) w = maxW;
+                    mRenderW = (uint32_t)w; mRenderH = (uint32_t)(w * maxH / maxW);
+                    ArmLog("video: dynres: on time, picture now %ux%u\n", mRenderW, mRenderH);
+                    lastChange = lastUp = total;
+                }
+                frames = late = 0;
+            }
+        }
+        prevEnd = t4;
+    }
     sLastEnd = t4;
     sPre += (tp - t0) / 1e6; sBlit += (t1 - tp) / 1e6; sGpu += (t2 - t1) / 1e6; sSleep += (t3 - t2) / 1e6; sSwap += (t4 - t3) / 1e6;
     { double c = CpuMs(); if (sCpuLast) sCpu += c - sCpuLast; sCpuLast = c; }
