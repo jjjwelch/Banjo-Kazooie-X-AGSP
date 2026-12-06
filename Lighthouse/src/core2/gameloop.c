@@ -104,21 +104,40 @@ void func_802E3854(void){
 
 /* Loads a map. The level's code and state are only reloaded when the level changes
  * (or when reset_on_load is set). */
+#ifdef LUS_ARM
+#include <time.h>
+static double sChgMs[16];
+static const char* sChgName[16];
+static int sChgN;
+static double armNowMs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
+#define CHG_MARK(name) do { sChgName[sChgN] = (name); sChgMs[sChgN++] = armNowMs(); } while (0)
+#else
+#define CHG_MARK(name) ((void)0)
+#endif
+
 void game_loadMap(enum map_e map, s32 exit, s32 reset_on_load){
     if(reset_on_load || level_get() != map_getLevel(map)){
         func_8030AFD8(1);
+        CHG_MARK("30AFD8");
         level_unload();
+        CHG_MARK("level_unload");
         level_load(map); //load_map_asm
+        CHG_MARK("level_load");
         gcsection_setJiggyListForMap(map);
     }
     else{
         func_8030AFD8(1);
         gcsection_setJiggyListForMap(map);
     }
+    CHG_MARK("jiggylist");
     func_802FA508();
+    CHG_MARK("2FA508");
     gsworld_set(map, exit, 0);
+    CHG_MARK("gsworld_set");
     func_802E3800();
+    CHG_MARK("2E3800");
     func_8033DC10();
+    CHG_MARK("33DC10");
 }
 
 void func_802E398C(s32 arg0) {
@@ -321,6 +340,10 @@ void game_changeMap(enum game_mode_e mode){
     { extern void ArmLog(const char*, ...); ArmLog("game: map 0x%X > 0x%X exit %d mode %d\n", (int)gsworld_getMap(), (int)sGameState.map, (int)sGameState.exit, (int)mode); }
 #endif
 
+#ifdef LUS_ARM
+    sChgN = 0;
+    CHG_MARK("start");
+#endif
     core1_15B30_sendMesg3ToRenderThread();
     sp34 = sGameState.reset_level;
     sp30 = sGameState.map_transition;
@@ -333,20 +356,36 @@ void game_changeMap(enum game_mode_e mode){
         if(EventSystem_Should(VB_MAP_SAVESTATE_USE, !volatileFlag_get(VOLATILE_FLAG_1F_IN_CHARACTER_PARADE), outgoing_mode))
             mapSavestate_save(gsworld_getMap());
     }
+    CHG_MARK("savestate_save");
     func_802E398C(1);
+    CHG_MARK("free_old(398C)");
     prev_map = gsworld_getMap();
     game_loadMap(map, sp28, sp34);
     if(EventSystem_Should(VB_MAP_SAVESTATE_USE, true, mode)){
         mapSavestate_apply(map);
     }
+    CHG_MARK("savestate_apply");
     sGameState.unk0 = prev_mode;
     game_setMode(mode, sp30);
+    CHG_MARK("setMode");
     jiggylist_map_actors();
+    CHG_MARK("jiggy_actors");
     func_80346CA8();
+    CHG_MARK("346CA8");
     CALL_EVENT(OnMapLoaded, prev_map, map, sp28);
+    CHG_MARK("OnMapLoaded");
 #ifdef LUS_XBOX
     // Banjo-Kazooie-X: the last map's assets the game no longer holds unloaded (a 64 MB Xbox can't keep them all)
     ResourceMgr_XboxFreeUnused();
+#ifdef LUS_ARM
+    CHG_MARK("FreeUnused");
+    {
+        extern void ArmLog(const char*, ...);
+        char buf[600]; int n = 0, i;
+        for (i = 1; i < sChgN && n < 560; i++) n += snprintf(buf + n, sizeof buf - n, " %s %.0f", sChgName[i], sChgMs[i] - sChgMs[i - 1]);
+        ArmLog("game: map change stages (ms):%s\n", buf);
+    }
+#endif
     snprintf(xbMark, sizeof(xbMark), "loaded map 0x%X", (int)map);
     LusxDebug_Mark(xbMark);
 #endif
