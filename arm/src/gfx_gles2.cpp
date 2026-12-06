@@ -515,7 +515,8 @@ static int sTraceDraws = 0; // >0: log the draws made after a pause copy back
 // larger than it needs to be shows here, as the GPU's fill is what it costs (the Mali-400 has little of it)
 double gArmFillArea, gArmFillMaxTri, gArmFillBigArea;
 unsigned gArmFillBig, gArmFillTris, gArmFillOtherFb;
-static void MeterFill(const float* buf, size_t tris, size_t fl) {
+double gArmFillFar, gArmFillNoDepth;   // of the area: the far third of the depth range (backdrops, skies), and draws with no depth test
+static void MeterFill(const float* buf, size_t tris, size_t fl, bool noDepth) {
     for (size_t t = 0; t < tris; t++) {
         const float* a = buf + (t * 3) * fl;
         const float* b = a + fl;
@@ -533,6 +534,8 @@ static void MeterFill(const float* buf, size_t tris, size_t fl) {
         area *= (double)(cw * ch) / ((double)bw * bh);
         const double frac = area / 4.0;
         gArmFillArea += frac;
+        if (noDepth) gArmFillNoDepth += frac;
+        if ((a[2] / a[3] + b[2] / b[3] + c[2] / c[3]) / 3.f > 0.9f) gArmFillFar += frac;
         gArmFillTris++;
         if (frac >= 0.25) { gArmFillBig++; gArmFillBigArea += frac; }
         if (frac > gArmFillMaxTri) gArmFillMaxTri = frac;
@@ -540,7 +543,7 @@ static void MeterFill(const float* buf, size_t tris, size_t fl) {
 }
 
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
-    if (mCurFb == 0) MeterFill(buf, tris, mCur->numFloats); else gArmFillOtherFb++;
+    if (mCurFb == 0) MeterFill(buf, tris, mCur->numFloats, !mDepthTest); else gArmFillOtherFb++;
     if (sTraceDraws > 0 && sTraceDraws <= 90) {
         float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
         const size_t fl = mCur->numFloats;

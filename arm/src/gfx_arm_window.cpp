@@ -210,9 +210,12 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
         {
             extern double gArmFillArea, gArmFillMaxTri, gArmFillBigArea;
             extern unsigned gArmFillBig, gArmFillTris, gArmFillOtherFb;
+            extern double gArmFillFar, gArmFillNoDepth;
             ArmLog("video: fill per frame: %.2f screens of triangles drawn (overdraw), %.1f triangles, %.2f of them a quarter of the screen or more (%.2f screens of the %.2f); the biggest triangle %.0f%% of the screen; %.1f draws to other buffers\n",
                    gArmFillArea / sN, (double)gArmFillTris / sN, (double)gArmFillBig / sN, gArmFillBigArea / sN, gArmFillArea / sN,
                    gArmFillMaxTri * 100.0, (double)gArmFillOtherFb / sN);
+            ArmLog("video: fill of background: %.2f screens from triangles in the far depth (z/w over 0.9), %.2f screens from draws without a depth test\n", gArmFillFar / sN, gArmFillNoDepth / sN);
+            gArmFillFar = gArmFillNoDepth = 0;
             gArmFillArea = gArmFillMaxTri = gArmFillBigArea = 0; gArmFillBig = gArmFillTris = gArmFillOtherFb = 0;
         }
         gArmGlVertIn = gArmGlVertOut = 0;
