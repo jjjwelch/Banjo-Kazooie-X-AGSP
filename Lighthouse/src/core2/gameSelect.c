@@ -677,8 +677,17 @@ void gameSelect_saveAndExit(void){
     if( EventSystem_Should(VB_SAVE_AND_EXIT, is_level_id_valid || is_map_game_over))
     {
         if(gameNumber != -1 && !func_802E4A08() && gsworld_getMap() != MAP_91_FILE_SELECT){
+#ifdef LUS_ARM
+            { extern void armChgMark(const char*); armChgMark("s:enter"); }
+#endif
             gameFile_save(gameNumber);
+#ifdef LUS_ARM
+            { extern void armChgMark(const char*); armChgMark("s:gameFile_save"); }
+#endif
             gameFile_8033CFD4(gameNumber);
+#ifdef LUS_ARM
+            { extern void armChgMark(const char*); armChgMark("s:33CFD4"); }
+#endif
         }
     }
 }

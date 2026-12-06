@@ -110,7 +110,8 @@ static double sChgMs[48];
 static const char* sChgName[48];
 static int sChgN;
 static double armNowMs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
-#define CHG_MARK(name) do { if (sChgN < 48) { sChgName[sChgN] = (name); sChgMs[sChgN++] = armNowMs(); } } while (0)
+void armChgMark(const char* name) { if (sChgN < 48) { sChgName[sChgN] = name; sChgMs[sChgN++] = armNowMs(); } }
+#define CHG_MARK(name) armChgMark(name)
 #else
 #define CHG_MARK(name) ((void)0)
 #endif
@@ -381,8 +382,8 @@ void game_changeMap(enum game_mode_e mode){
     CHG_MARK("FreeUnused");
     {
         extern void ArmLog(const char*, ...);
-        char buf[600]; int n = 0, i;
-        for (i = 1; i < sChgN && n < 560; i++) n += snprintf(buf + n, sizeof buf - n, " %s %.0f", sChgName[i], sChgMs[i] - sChgMs[i - 1]);
+        char buf[1400]; int n = 0, i;
+        for (i = 1; i < sChgN && n < 1350; i++) n += snprintf(buf + n, sizeof buf - n, " %s %.0f", sChgName[i], sChgMs[i] - sChgMs[i - 1]);
         ArmLog("game: map change stages (ms):%s\n", buf);
     }
 #endif

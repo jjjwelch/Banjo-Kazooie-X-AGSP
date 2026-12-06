@@ -281,17 +281,30 @@ void gcsection_setJiggyListForMap(enum map_e mapId){
     }
 }
 
+#ifdef LUS_ARM
+extern void armChgMark(const char* name);
+#define CHG_MARK(n) armChgMark(n)
+#else
+#define CHG_MARK(n) ((void)0)
+#endif
 void func_8030AFD8(s32 arg0){
     s32 sp1C = level_get();
     level_setEnteredFromLair(0);
+    CHG_MARK("a:enter");
     if(arg0){
         gameSelect_saveAndExit();
     }
+    CHG_MARK("a:saveAndExit");
     if(sp1C > 0 && sp1C < 0xC){
         func_8033301C();
     }
+    CHG_MARK("a:3301C");
     func_8034789C();
+    CHG_MARK("a:4789C");
     baMotor_forceStop(); //stop controller motor
+    CHG_MARK("a:motor");
     gcpausemenu_80314B24();
+    CHG_MARK("a:pausemenu");
     func_80347A70();
+    CHG_MARK("a:47A70");
 }
