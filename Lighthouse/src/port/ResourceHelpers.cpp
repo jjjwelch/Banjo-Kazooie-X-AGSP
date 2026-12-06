@@ -671,6 +671,15 @@ extern "C" void ResourceMgr_XboxFreeUnused(void) {
         sChangeMs = (std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - sBeginNs) / 1000000;
     }
     sTicksSinceMapChange = 0;
+    // bk.ini keepassets=1 (as the PC port does): nothing is unloaded at a map change. The assets a change would free are
+    // 0.3-1 MB, a map's textures stay in the renderer's cache (no wipe, no rebuild on a return to the map) and no address
+    // is handed out again, which the cache's keys rely on
+    static const int keepAssets = ArmCfgInt("keepassets", 1);
+    if (keepAssets) {
+        SPDLOG_INFO("lus-x: map change: assets kept ({} held, {} resources cached)", sResourceRefCache.size(),
+                    Ship::Context::GetRawInstance()->GetResourceManager()->CachedResourceCount());
+        return;
+    }
     // the HD textures still to be read: the new map's all in before it's drawn, the last map's not after it's gone
     HdPrefetch_Finish();
     auto resources = Ship::Context::GetRawInstance()->GetResourceManager();
