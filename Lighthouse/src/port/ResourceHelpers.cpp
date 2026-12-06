@@ -349,6 +349,30 @@ extern "C" char* ResourceMgr_ReloadByAssetId(uint32_t assetId) {
     return nullptr;
 }
 
+// Banjo-Kazooie-X (ARM): what the loads that read an asset in cost, for the hitch log (FramePacing.cpp): a count, the
+// time, the longest one and which asset it was; taken (and zeroed) by the draw thread each tick
+static std::atomic<long long> sLoadNs{0}, sLoadMaxNs{0};
+static std::atomic<uint32_t> sLoadCount{0}, sLoadMaxId{0};
+struct LoadStatTimer {
+    uint32_t id;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    explicit LoadStatTimer(uint32_t i) : id(i) {}
+    ~LoadStatTimer() {
+        const long long ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        sLoadNs += ns;
+        sLoadCount++;
+        if (ns > sLoadMaxNs.load()) { sLoadMaxNs = ns; sLoadMaxId = id; }
+    }
+};
+extern "C" void ResourceMgr_TakeLoadStats(uint32_t* count, double* ms, double* maxMs, uint32_t* maxId) {
+    *count = sLoadCount.exchange(0);
+    *ms = (double)sLoadNs.exchange(0) / 1e6;
+    *maxMs = (double)sLoadMaxNs.exchange(0) / 1e6;
+    *maxId = sLoadMaxId.exchange(0);
+}
+static std::atomic<int> sTicksSinceMapChange{100000};
+extern "C" int ResourceMgr_TicksSinceMapChange(void) { return sTicksSinceMapChange.fetch_add(1); }
+
 extern "C" char* ResourceMgr_LoadByAssetId(uint32_t assetId) {
     ASSET_LOCK;
     // Return cached resource if already loaded
@@ -361,6 +385,7 @@ extern "C" char* ResourceMgr_LoadByAssetId(uint32_t assetId) {
         sResourceRefCache.erase(it);
     }
 
+    LoadStatTimer loadTimer(assetId);
     std::string mappedPath = ResourceHelpers_GetActiveAssetPath(assetId);
     if (mappedPath.empty()) {
         // A reserved-but-empty ROM slot resolves to nothing by design (the game
@@ -489,6 +514,7 @@ extern "C" void ResourceMgr_XboxReleaseAsset(const void* asset) {
 // textures being keyed by address, where the next asset may be loaded.
 extern "C" void ResourceMgr_XboxFreeUnused(void) {
     ASSET_LOCK;
+    sTicksSinceMapChange = 0;
     // the HD textures still to be read: the new map's all in before it's drawn, the last map's not after it's gone
     HdPrefetch_Finish();
     auto resources = Ship::Context::GetRawInstance()->GetResourceManager();

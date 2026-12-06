@@ -192,6 +192,28 @@ static void XboxLogTickCosts(long long listNs, long long drawNs, int frames) {
     sTicks = sFrames = 0;
 }
 
+extern "C" void ResourceMgr_TakeLoadStats(uint32_t* count, double* ms, double* maxMs, uint32_t* maxId);
+extern "C" int ResourceMgr_TicksSinceMapChange(void);
+
+// The ticks that ran long in the 400 after a map change, one line each (what the map change's hitching is made of):
+// the display list's run, the replay, the asset loads that read something in (the game's thread, in that tick's time)
+static void XboxLogHitch(long long listNs, long long drawNs) {
+    uint32_t n, id;
+    double loadMs, maxMs;
+    ResourceMgr_TakeLoadStats(&n, &loadMs, &maxMs, &id);
+    const int since = ResourceMgr_TicksSinceMapChange();
+    static int sLogged, sLastSince = 1 << 30;
+    if (since < sLastSince) sLogged = 0;
+    sLastSince = since;
+    if (since > 400 || sLogged >= 60) return;
+    const double totalMs = (double)(listNs + drawNs) / 1e6;
+    if (totalMs < 30.0 && loadMs < 8.0) return;
+    sLogged++;
+    SPDLOG_INFO("lus-x: hitch {} ticks after a map change: list {:.1f} ms + replay {:.1f} ms; {} loads reading {:.1f} ms "
+                "(longest {:.1f} ms, asset {})",
+                since, (double)listNs / 1e6, (double)drawNs / 1e6, n, loadMs, maxMs, id);
+}
+
 static void XboxDrawTick(Gfx* Commands, int frames) {
     auto wnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
     if (wnd == nullptr) {
@@ -260,6 +282,7 @@ static void XboxDrawTick(Gfx* Commands, int frames) {
         interpreter->mInterpolationT = 1.0f;
         LusxDebug_SetCosts(-1, -1, MsOf(listNs), MsOf(drawNs), sLastTickNs != 0 ? MsOf(tickNs - sLastTickNs) : 0);
         if (!menu) {
+            XboxLogHitch(listNs, drawNs);
             XboxLogTickCosts(listNs, drawNs, frames);
         }
         LusxDebug_SetNeed(MsOf(listNs + drawNs), 1000 / EffectiveLogicFps());
