@@ -388,6 +388,7 @@ void GfxRenderingAPIGles2::SelectTexture(int tile, uint32_t id) {
 // what the video log line reports: time spent inside the GL driver for texture uploads and draws
 unsigned long long gArmGlTexNs, gArmGlDrawNs, gArmGlTexBytes;
 unsigned gArmGlTexN, gArmGlDrawN;
+unsigned long long gArmGlVertIn, gArmGlVertOut;
 static inline unsigned long long GlNowNs() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -503,6 +504,7 @@ static unsigned ArmFbSample(int w, int h) { // colour sum of a pixel left of the
     glReadPixels(w / 10, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     return px[0] + px[1] + px[2];
 }
+static const uint16_t* sIdx; static size_t sIdxCount;
 static int sTraceDraws = 0; // >0: log the draws made after a pause copy back
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     if (sTraceDraws > 0 && sTraceDraws <= 90) {
@@ -579,7 +581,45 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
             }
         }
         uintptr_t pbase = (uintptr_t)pk.data();
-        if (useVbo) { UploadVbo(pk.data(), pstride * nv); pbase = 0; }
+        // bk.ini dedupe=1: a vertex shared by several triangles goes to the driver once (it copies every byte it is given,
+        // into slow memory: that copy is a fifth of the CPU's samples), and the triangles name it by index
+        static const int dedupe = ArmCfgInt("dedupe", 1);
+        static std::vector<uint8_t> uq;
+        static std::vector<uint16_t> idx;
+        static uint16_t table[4096];
+        static uint32_t stamp[4096], gen;
+        bool indexed = false;
+        size_t nu = nv;
+        if (dedupe && nv <= 2048 && (pstride & 3) == 0) {
+            if (uq.size() < pstride * nv) uq.resize(pstride * nv);
+            if (idx.size() < nv) idx.resize(nv);
+            if (++gen == 0) { memset(stamp, 0, sizeof stamp); gen = 1; }
+            const size_t w = pstride / 4;
+            nu = 0;
+            for (size_t v = 0; v < nv; v++) {
+                const uint32_t* src = (const uint32_t*)(pk.data() + v * pstride);
+                uint32_t h = 2166136261u;
+                for (size_t k = 0; k < w; k++) h = (h ^ src[k]) * 16777619u;
+                h ^= h >> 15;
+                unsigned slot = h & 4095;
+                for (;;) {
+                    if (stamp[slot] != gen) {
+                        stamp[slot] = gen; table[slot] = (uint16_t)nu;
+                        memcpy(uq.data() + nu * pstride, src, pstride);
+                        idx[v] = (uint16_t)nu++;
+                        break;
+                    }
+                    if (memcmp(uq.data() + (size_t)table[slot] * pstride, src, pstride) == 0) { idx[v] = table[slot]; break; }
+                    slot = (slot + 1) & 4095;
+                }
+            }
+            indexed = true;
+            pbase = (uintptr_t)uq.data();
+        }
+        gArmGlVertIn += nv; gArmGlVertOut += nu;
+        sIdx = indexed ? idx.data() : nullptr;
+        sIdxCount = indexed ? nv : 0;
+        if (useVbo) { UploadVbo((const void*)pbase, pstride * nu); pbase = 0; }
         size_t fpos = 0;
         for (unsigned i = 0; i < mCur->numAttribs; i++) {
             if (i < mCur->firstInput) {
@@ -592,6 +632,7 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
             }
         }
     } else {
+    sIdx = nullptr;
     const size_t stride = mCur->numFloats * sizeof(float);
     uintptr_t pbase = (uintptr_t)buf;
     if (useVbo) { UploadVbo(buf, stride * 3 * tris); pbase = 0; }
@@ -605,7 +646,8 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     }
     {
         unsigned long long t0 = GlNowNs();
-        glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+        if (sIdx) glDrawElements(GL_TRIANGLES, (GLsizei)sIdxCount, GL_UNSIGNED_SHORT, sIdx);
+        else glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
         if (useVbo) glBindBuffer(GL_ARRAY_BUFFER, 0);
         static const int gpuprof = ArmCfgInt("gpuprof", 0);
         if (gpuprof) {   // each draw run to the end on the GPU and timed, by shader and state (slow: a diagnostic)

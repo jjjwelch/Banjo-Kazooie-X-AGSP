@@ -131,6 +131,7 @@ static double sCpuLast;
 extern "C" void ArmProfTick(void);
 extern unsigned long long gArmGlTexNs, gArmGlDrawNs, gArmGlTexBytes;
 extern unsigned gArmGlTexN, gArmGlDrawN;
+extern unsigned long long gArmGlVertIn, gArmGlVertOut;
 void GfxWindowBackendArm::SwapBuffersBegin() {
     ArmProfTick();
     ArmPerfTick();
@@ -172,6 +173,8 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
                sWork / sN, sCpu / sN, sPre / sN, sBlit / sN, sGpu / sN, finish, sSleep / sN, sSwap / sN);
         ArmLog("video: GL driver per frame: %.1f texture uploads taking %.2f ms (%.0f KB), %.1f draws taking %.2f ms\n",
                (double)gArmGlTexN / sN, gArmGlTexNs / 1e6 / sN, gArmGlTexBytes / 1024.0 / sN, (double)gArmGlDrawN / sN, gArmGlDrawNs / 1e6 / sN);
+        ArmLog("video: vertices to the driver per frame: %.0f of %.0f (shared ones sent once)\n", (double)gArmGlVertOut / sN, (double)gArmGlVertIn / sN);
+        gArmGlVertIn = gArmGlVertOut = 0;
         gArmGlTexNs = gArmGlDrawNs = gArmGlTexBytes = 0; gArmGlTexN = gArmGlDrawN = 0;
         if (experiment && gArmExpPhase < 3) gArmExpPhase++;
         sWork = sBlit = sPre = sGpu = sSleep = sSwap = sCpu = 0; sN = 0; sRep = t4;
