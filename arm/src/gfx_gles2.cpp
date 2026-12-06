@@ -543,6 +543,16 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     SetPerDrawUniforms();
     // client arrays: no buffer object to reallocate for each draw
     static const int packColor = ArmCfgInt("packcolor", 1);
+    // bk.ini vbo=1: a draw's vertices go to the driver once, into a buffer object (client arrays may be copied once per attribute)
+    static const int useVbo = ArmCfgInt("vbo", 1);
+    auto UploadVbo = [&](const void* data, size_t bytes) {
+        static GLuint bufs[16]; static unsigned next;
+        unsigned long long u0 = GlNowNs();
+        if (!bufs[0]) glGenBuffers(16, bufs);
+        glBindBuffer(GL_ARRAY_BUFFER, bufs[next++ & 15]);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, data, GL_STREAM_DRAW);
+        gArmGlDrawNs += GlNowNs() - u0;
+    };
     if (packColor && mCur->numInputs > 0) {
         // the colour inputs (0..1) go to the driver as bytes: a vertex of 80 bytes becomes 44 (the driver copies it all, into memory
         // the CPU writes slowly)
@@ -568,24 +578,27 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
                 d += 4; s += isz;
             }
         }
-        size_t off = 0, fpos = 0;
+        uintptr_t pbase = (uintptr_t)pk.data();
+        if (useVbo) { UploadVbo(pk.data(), pstride * nv); pbase = 0; }
+        size_t fpos = 0;
         for (unsigned i = 0; i < mCur->numAttribs; i++) {
             if (i < mCur->firstInput) {
                 if (mCur->attribLocations[i] >= 0)
-                    glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_FLOAT, GL_FALSE, pstride, pk.data() + fpos * 4);
+                    glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_FLOAT, GL_FALSE, pstride, (const void*)(pbase + fpos * 4));
                 fpos += mCur->attribSizes[i];
             } else {
                 if (mCur->attribLocations[i] >= 0)
-                    glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_UNSIGNED_BYTE, GL_TRUE, pstride, pk.data() + fl * 4 + (i - mCur->firstInput) * 4);
+                    glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_UNSIGNED_BYTE, GL_TRUE, pstride, (const void*)(pbase + fl * 4 + (i - mCur->firstInput) * 4));
             }
         }
-        (void)off;
     } else {
     const size_t stride = mCur->numFloats * sizeof(float);
+    uintptr_t pbase = (uintptr_t)buf;
+    if (useVbo) { UploadVbo(buf, stride * 3 * tris); pbase = 0; }
     size_t pos = 0;
     for (unsigned i = 0; i < mCur->numAttribs; i++) {
         if (mCur->attribLocations[i] >= 0) {
-            glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_FLOAT, GL_FALSE, stride, buf + pos);
+            glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_FLOAT, GL_FALSE, stride, (const void*)(pbase + pos * 4));
         }
         pos += mCur->attribSizes[i];
     }
@@ -593,6 +606,7 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     {
         unsigned long long t0 = GlNowNs();
         glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+        if (useVbo) glBindBuffer(GL_ARRAY_BUFFER, 0);
         static const int gpuprof = ArmCfgInt("gpuprof", 0);
         if (gpuprof) {   // each draw run to the end on the GPU and timed, by shader and state (slow: a diagnostic)
             glFinish();
