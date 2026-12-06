@@ -1643,7 +1643,14 @@ void Interpreter::ShaderCacheClear() {
 #endif
 }
 
+#ifdef LUS_XBOX
+static uint32_t sTexLookups, sTexHits, sTexEvicts;
+static uint64_t sTexMissCycles;
+#endif
 bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
+#ifdef LUS_XBOX
+    sTexLookups++;
+#endif
     TextureCacheNode** n = &mRenderingState.mTextures[i];
 #ifdef LUS_XBOX
     // the texture bound there already (a new tile size or palette load over the same image): no hash, no map
@@ -1667,6 +1674,9 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         *n = &*it;
         mTextureCache.lru.splice(mTextureCache.lru.end(), mTextureCache.lru,
                                  it->second.lru_location); // move to back
+#ifdef LUS_XBOX
+        sTexHits++;
+#endif
         return true;
     }
 
@@ -1674,6 +1684,7 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         // Remove the texture that was least recently used
         it = mTextureCache.lru.front().it;
 #ifdef LUS_XBOX
+        sTexEvicts++;
         mRapi->DeleteTexture(it->second.texture_id);
 #endif
         mTextureCache.free_texture_ids.push_back(it->second.texture_id);
@@ -2897,6 +2908,12 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement) {
     if (TextureCacheLookup(i, key)) {
         return;
     }
+#ifdef LUS_XBOX
+    struct MissTimer {
+        uint64_t t = XBOX_CYCLES();
+        ~MissTimer() { sTexMissCycles += XBOX_CYCLES() - t; }
+    } missTimer;
+#endif
 
     // Guard against zero-sized textures that would cause divide-by-zero
     // or GPU API errors in UploadTexture.
@@ -8224,6 +8241,12 @@ static void XboxLogProfile(uint64_t hwTriangles, uint64_t litTriangles, uint64_t
                 sHwCutCache.UsedBytes() >> 10, sHwCutCache.TakeWipes(), sHwCutChecked, sHwCutDiffer);
     sHwCutHits = sHwCutMisses = sHwCutSkipped = 0;
 #endif
+    SPDLOG_INFO("lus-x: textures a frame: {:.1f} lookups, {:.1f} hits, {:.1f} decoded and uploaded in {:.2f} ms, {:.2f} evicted "
+                "(cache limit {})",
+                (double)sTexLookups / sXboxRuns, (double)sTexHits / sXboxRuns,
+                (double)(sTexLookups - sTexHits) / sXboxRuns, sTexMissCycles / opMs, (double)sTexEvicts / sXboxRuns, (size_t)TEXTURE_CACHE_MAX_SIZE);
+    sTexLookups = sTexHits = sTexEvicts = 0;
+    sTexMissCycles = 0;
     memset(sXboxOpCycles, 0, sizeof(sXboxOpCycles));
     memset(sXboxOpCount, 0, sizeof(sXboxOpCount));
     sXboxDrawCycles = sXboxImportCycles = sXboxRunCycles = sXboxHwDrawCycles = sXboxProfiledCycles = 0;
