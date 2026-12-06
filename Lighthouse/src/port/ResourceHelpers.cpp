@@ -15,6 +15,12 @@
 #include <algorithm>
 #include <cstring>
 #include <atomic>
+#include <condition_variable>
+#include <map>
+#include <thread>
+#include <vector>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -307,6 +313,124 @@ void HdPrefetch_Asset(const std::string& assetPath);
 void HdPrefetch_Finish(void);
 #endif
 
+
+#ifdef LUS_XBOX
+// Banjo-Kazooie-X (ARM): the second core builds a map's assets while the game's thread loads them. The assets a map change
+// loads (game_changeMap's game_loadMap, in the order it asks) are kept for the map, in mapassets.txt as well; the next change
+// to that map has a worker thread build them from the last one on, as the game's thread goes from the first, so the two
+// meet halfway and the game's loads that find theirs built are cache hits. bk.ini mapprefetch=0 turns it off.
+extern "C" int ArmCfgInt(const char* key, int def);
+static std::map<int, std::vector<std::string>> sMapAssets;
+static bool sMapAssetsRead;
+static int sRecordMap = -1;
+static std::vector<std::string> sRecording;
+static std::mutex sPfMutex;
+static std::condition_variable sPfCv;
+static std::vector<std::string> sPfJob;
+static bool sPfHasJob, sPfBusy, sPfStarted;
+static std::atomic<bool> sPfStop{ false };
+static std::vector<std::shared_ptr<Ship::IResource>> sPfHeld; // (the resource manager keeps no hold of its own)
+static std::thread sPfThread;
+static uint32_t sPfBuilt;
+
+static void MapAssetsRead(void) {
+    sMapAssetsRead = true;
+    if (FILE* f = fopen("mapassets.txt", "r")) {
+        char line[512];
+        int map = -1;
+        while (fgets(line, sizeof line, f)) {
+            size_t n = strlen(line);
+            while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+            if (n == 0) continue;
+            if (line[0] == '#') {
+                map = atoi(line + 1);
+                sMapAssets[map].clear();
+            } else if (map >= 0) {
+                sMapAssets[map].push_back(line);
+            }
+        }
+        fclose(f);
+    }
+}
+
+static void MapAssetsWrite(void) {
+    if (FILE* f = fopen("mapassets.txt", "w")) {
+        for (const auto& [map, list] : sMapAssets) {
+            fprintf(f, "#%d\n", map);
+            for (const auto& path : list) fprintf(f, "%s\n", path.c_str());
+        }
+        fclose(f);
+    }
+}
+
+static void PrefetchWorker(void) {
+    for (;;) {
+        std::vector<std::string> job;
+        {
+            std::unique_lock<std::mutex> lock(sPfMutex);
+            sPfCv.wait(lock, [] { return sPfHasJob; });
+            job = std::move(sPfJob);
+            sPfHasJob = false;
+        }
+        std::vector<std::shared_ptr<Ship::IResource>> held;
+        for (size_t i = job.size(); i-- > 0 && !sPfStop.load();) {
+            if (auto res = GetResourceByName(job[i].c_str())) {
+                held.push_back(std::move(res));
+            }
+        }
+        std::lock_guard<std::mutex> lock(sPfMutex);
+        for (auto& r : held) sPfHeld.push_back(std::move(r));
+        sPfBuilt = (uint32_t)held.size();
+        sPfBusy = false;
+        sPfCv.notify_all();
+    }
+}
+
+// game_changeMap's first line, on the game's thread: the map to be loaded
+extern "C" void ResourceMgr_XboxPrefetchBegin(int map) {
+    static const int on = ArmCfgInt("mapprefetch", 1);
+    if (!on) return;
+    if (!sMapAssetsRead) MapAssetsRead();
+    sRecordMap = map;
+    sRecording.clear();
+    auto it = sMapAssets.find(map);
+    if (it == sMapAssets.end() || it->second.empty()) return;
+    std::lock_guard<std::mutex> lock(sPfMutex);
+    if (sPfBusy) return;
+    if (!sPfStarted) {
+        sPfStarted = true;
+        sPfThread = std::thread(PrefetchWorker);
+        sPfThread.detach();
+    }
+    sPfStop = false;
+    sPfJob = it->second;
+    sPfHasJob = true;
+    sPfBusy = true;
+    sPfCv.notify_all();
+}
+
+// game_changeMap's end (ResourceMgr_XboxFreeUnused): the worker stopped, what it built let go (the game holds what it uses),
+// and the loads the change made kept for the map
+static void PrefetchEnd(void) {
+    if (sRecordMap < 0) return;
+    {
+        std::unique_lock<std::mutex> lock(sPfMutex);
+        sPfStop = true;
+        sPfCv.wait(lock, [] { return !sPfBusy; });
+        sPfHeld.clear();
+    }
+    if (!sRecording.empty() && sMapAssets[sRecordMap] != sRecording) {
+        sMapAssets[sRecordMap] = sRecording;
+        MapAssetsWrite();
+    }
+    SPDLOG_INFO("lus-x: map prefetch: map 0x{:X}: {} assets built ahead by the second core, {} loads recorded", sRecordMap,
+                sPfBuilt, sRecording.size());
+    sPfBuilt = 0;
+    sRecordMap = -1;
+    sRecording.clear();
+}
+#endif
+
 static char* LoadAndRetainResource(const std::string& path, uint32_t assetId) {
     auto res = GetResourceByName(path.c_str());
     if (res && res->GetRawPointer() != nullptr) {
@@ -396,6 +520,9 @@ extern "C" char* ResourceMgr_LoadByAssetId(uint32_t assetId) {
         return nullptr;
     }
     std::replace(mappedPath.begin(), mappedPath.end(), '\\', '/');
+#ifdef LUS_XBOX
+    if (sRecordMap >= 0) sRecording.push_back(mappedPath);
+#endif
 
     if (auto result = LoadAndRetainResource(mappedPath, assetId); result != nullptr) {
         ASSET_USED(assetId);
@@ -514,6 +641,7 @@ extern "C" void ResourceMgr_XboxReleaseAsset(const void* asset) {
 // textures being keyed by address, where the next asset may be loaded.
 extern "C" void ResourceMgr_XboxFreeUnused(void) {
     ASSET_LOCK;
+    PrefetchEnd();
     sTicksSinceMapChange = 0;
     // the HD textures still to be read: the new map's all in before it's drawn, the last map's not after it's gone
     HdPrefetch_Finish();

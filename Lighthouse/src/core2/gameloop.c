@@ -315,6 +315,7 @@ void game_changeMap(enum game_mode_e mode){
     snprintf(xbMark, sizeof(xbMark), "map 0x%X > 0x%X exit %d mode %d", (int)gsworld_getMap(),
              (int)sGameState.map, (int)sGameState.exit, (int)mode);
     LusxDebug_Mark(xbMark);
+    { extern void ResourceMgr_XboxPrefetchBegin(int map); ResourceMgr_XboxPrefetchBegin((int)sGameState.map); }
 #endif
 #ifdef LUS_ARM
     { extern void ArmLog(const char*, ...); ArmLog("game: map 0x%X > 0x%X exit %d mode %d\n", (int)gsworld_getMap(), (int)sGameState.map, (int)sGameState.exit, (int)mode); }
