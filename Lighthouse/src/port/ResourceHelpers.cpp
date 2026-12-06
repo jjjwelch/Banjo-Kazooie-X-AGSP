@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstring>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <thread>
@@ -363,6 +364,10 @@ static void MapAssetsWrite(void) {
     }
 }
 
+static void PrefetchEnd(void);
+static std::mutex sRecMutex;
+static long long sBeginNs, sChangeMs;
+
 static void PrefetchWorker(void) {
     for (;;) {
         std::vector<std::string> job;
@@ -391,8 +396,13 @@ extern "C" void ResourceMgr_XboxPrefetchBegin(int map) {
     static const int on = ArmCfgInt("mapprefetch", 1);
     if (!on) return;
     if (!sMapAssetsRead) MapAssetsRead();
-    sRecordMap = map;
-    sRecording.clear();
+    PrefetchEnd();
+    sBeginNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    {
+        std::lock_guard<std::mutex> rec(sRecMutex);
+        sRecordMap = map;
+        sRecording.clear();
+    }
     auto it = sMapAssets.find(map);
     if (it == sMapAssets.end() || it->second.empty()) return;
     std::lock_guard<std::mutex> lock(sPfMutex);
@@ -409,22 +419,26 @@ extern "C" void ResourceMgr_XboxPrefetchBegin(int map) {
     sPfCv.notify_all();
 }
 
-// game_changeMap's end (ResourceMgr_XboxFreeUnused): the worker stopped, what it built let go (the game holds what it uses),
-// and the loads the change made kept for the map
+// the end of the recording window (the draw thread's third tick after the change: the loads the first ticks of the new map ask
+// for are in it): the worker stopped, what it built let go (the game holds what it uses), and the loads kept for the map
 static void PrefetchEnd(void) {
-    if (sRecordMap < 0) return;
+    std::unique_lock<std::mutex> lock(sPfMutex);
     {
-        std::unique_lock<std::mutex> lock(sPfMutex);
-        sPfStop = true;
-        sPfCv.wait(lock, [] { return !sPfBusy; });
-        sPfHeld.clear();
+        std::lock_guard<std::mutex> rec(sRecMutex);
+        if (sRecordMap < 0) return;
     }
+    sPfStop = true;
+    sPfCv.wait(lock, [] { return !sPfBusy; });
+    sPfHeld.clear();
+    lock.unlock();
+    std::lock_guard<std::mutex> rec(sRecMutex);
     if (!sRecording.empty() && sMapAssets[sRecordMap] != sRecording) {
         sMapAssets[sRecordMap] = sRecording;
         MapAssetsWrite();
     }
-    SPDLOG_INFO("lus-x: map prefetch: map 0x{:X}: {} assets built ahead by the second core, {} loads recorded", sRecordMap,
-                sPfBuilt, sRecording.size());
+    SPDLOG_INFO("lus-x: map prefetch: map 0x{:X}: {} assets built ahead by the second core, {} loads recorded; the game's change "
+                "took {} ms",
+                sRecordMap, sPfBuilt, sRecording.size(), sChangeMs);
     sPfBuilt = 0;
     sRecordMap = -1;
     sRecording.clear();
@@ -495,7 +509,16 @@ extern "C" void ResourceMgr_TakeLoadStats(uint32_t* count, double* ms, double* m
     *maxId = sLoadMaxId.exchange(0);
 }
 static std::atomic<int> sTicksSinceMapChange{100000};
-extern "C" int ResourceMgr_TicksSinceMapChange(void) { return sTicksSinceMapChange.fetch_add(1); }
+#ifdef LUS_XBOX
+static void PrefetchEnd(void);
+#endif
+extern "C" int ResourceMgr_TicksSinceMapChange(void) {
+    const int since = sTicksSinceMapChange.fetch_add(1);
+#ifdef LUS_XBOX
+    if (since == 3) PrefetchEnd();
+#endif
+    return since;
+}
 
 extern "C" char* ResourceMgr_LoadByAssetId(uint32_t assetId) {
     ASSET_LOCK;
@@ -521,7 +544,10 @@ extern "C" char* ResourceMgr_LoadByAssetId(uint32_t assetId) {
     }
     std::replace(mappedPath.begin(), mappedPath.end(), '\\', '/');
 #ifdef LUS_XBOX
-    if (sRecordMap >= 0) sRecording.push_back(mappedPath);
+    {
+        std::lock_guard<std::mutex> rec(sRecMutex);
+        if (sRecordMap >= 0) sRecording.push_back(mappedPath);
+    }
 #endif
 
     if (auto result = LoadAndRetainResource(mappedPath, assetId); result != nullptr) {
@@ -641,7 +667,9 @@ extern "C" void ResourceMgr_XboxReleaseAsset(const void* asset) {
 // textures being keyed by address, where the next asset may be loaded.
 extern "C" void ResourceMgr_XboxFreeUnused(void) {
     ASSET_LOCK;
-    PrefetchEnd();
+    if (sBeginNs != 0) {
+        sChangeMs = (std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - sBeginNs) / 1000000;
+    }
     sTicksSinceMapChange = 0;
     // the HD textures still to be read: the new map's all in before it's drawn, the last map's not after it's gone
     HdPrefetch_Finish();
