@@ -544,7 +544,7 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     // client arrays: no buffer object to reallocate for each draw
     static const int packColor = ArmCfgInt("packcolor", 1);
     // bk.ini vbo=1: a draw's vertices go to the driver once, into a buffer object (client arrays may be copied once per attribute)
-    static const int useVbo = ArmCfgInt("vbo", 1);
+    static const int useVbo = ArmCfgInt("vbo", 0);
     auto UploadVbo = [&](const void* data, size_t bytes) {
         static GLuint bufs[16]; static unsigned next;
         unsigned long long u0 = GlNowNs();
