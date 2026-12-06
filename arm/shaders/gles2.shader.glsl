@@ -144,14 +144,12 @@
     void main() {
         @for(i in 0..2)
             @if(o_textures[i])
-                @{s = o_clamp[i][0]}
-                @{t = o_clamp[i][1]}
+                @{s = o_clamp[i][0] && !o_noclampfs}
+                @{t = o_clamp[i][1] && !o_noclampfs}
 
                 vec2 texSize@{i} = TEX_SIZE(@{i});
 
-                @if(o_noclampfs)
-                    vec2 vTexCoordAdj@{i} = vTexCoord@{i};
-                @elseif(!s && !t)
+                @if(!s && !t)
                     vec2 vTexCoordAdj@{i} = vTexCoord@{i};
                 @else
                     @if(s && t)
