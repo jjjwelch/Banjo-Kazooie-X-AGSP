@@ -676,8 +676,17 @@ extern "C" void ResourceMgr_XboxFreeUnused(void) {
     // is handed out again, which the cache's keys rely on
     static const int keepAssets = ArmCfgInt("keepassets", 1);
     if (keepAssets) {
-        SPDLOG_INFO("lus-x: map change: assets kept ({} held, {} resources cached)", sResourceRefCache.size(),
-                    Ship::Context::GetRawInstance()->GetResourceManager()->CachedResourceCount());
+        long availKb = -1;
+        if (FILE* mf = fopen("/proc/meminfo", "r")) {
+            char line[128];
+            while (fgets(line, sizeof line, mf)) {
+                if (sscanf(line, "MemAvailable: %ld kB", &availKb) == 1) break;
+            }
+            fclose(mf);
+        }
+        SPDLOG_INFO("lus-x: map change: assets kept ({} held, {} resources cached); memory available {} MB",
+                    sResourceRefCache.size(), Ship::Context::GetRawInstance()->GetResourceManager()->CachedResourceCount(),
+                    availKb / 1024);
         return;
     }
     // the HD textures still to be read: the new map's all in before it's drawn, the last map's not after it's gone
