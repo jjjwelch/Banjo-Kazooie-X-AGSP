@@ -3889,6 +3889,7 @@ struct Interpreter::CpuTriCache {
     struct In {
         uint8_t kind = 0;   // 0 constant, 1 the vertex's shade, 2 the LOD fraction hack
         float c[4] = {};    // constant rgb and a
+        uint8_t b[4] = {};  // the same as bytes
     } in[2][8];
 };
 
@@ -3995,6 +3996,11 @@ void Interpreter::BuildCpuTriCache(CpuTriCache& c, ColorCombiner* comb, bool use
                 in.c[2] = color->b / 255.0f;
                 in.c[3] = color->a / 255.0f;
             }
+            for (int q = 0; q < 4; q++) {
+                float x = in.c[q];
+                x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
+                in.b[q] = (uint8_t)(x * 255.0f + 0.5f);
+            }
         }
     }
     c.valid = true;
@@ -4004,10 +4010,12 @@ void Interpreter::EmitCpuTri(const CpuTriCache& c, LoadedVertex* const v_arr[3],
     float* out = mBufVbo + mBufVboLen;
     const float uvAdd = (c.linear && !is_rect) ? 0.5f : 0.0f;
     float lodVal = 1.0f;
+    uint8_t lodByte = 255;
     if (c.lodHack) {
         float d = (v_arr[0]->w - 3000.0f) / 3000.0f;
         d = d < 0.0f ? 0.0f : d > 1.0f ? 1.0f : d;
-        lodVal = sByteToFloat[(uint8_t)(d * 255.0f)];
+        lodByte = (uint8_t)(d * 255.0f);
+        lodVal = sByteToFloat[lodByte];
     }
     for (int i = 0; i < 3; i++) {
         const LoadedVertex* v = v_arr[i];
@@ -4044,6 +4052,36 @@ void Interpreter::EmitCpuTri(const CpuTriCache& c, LoadedVertex* const v_arr[3],
             *out++ = c.gray[1];
             *out++ = c.gray[2];
             *out++ = c.gray[3];
+        }
+        static const int packedEmit = ArmCfgInt("packcolor", 1);
+        if (packedEmit) {
+            // colour inputs as 4 bytes each (r g b a), ready for the driver: the GLES backend takes them as they are
+            for (int j = 0; j < c.numInputs; j++) {
+                const CpuTriCache::In& rgb = c.in[0][j];
+                uint32_t w;
+                if (rgb.kind == 1) {
+                    w = (uint32_t)v->color.r | ((uint32_t)v->color.g << 8) | ((uint32_t)v->color.b << 16);
+                } else if (rgb.kind == 2) {
+                    w = (uint32_t)lodByte * 0x010101u;
+                } else {
+                    w = (uint32_t)rgb.b[0] | ((uint32_t)rgb.b[1] << 8) | ((uint32_t)rgb.b[2] << 16);
+                }
+                uint32_t a = 255;
+                if (c.useAlpha) {
+                    const CpuTriCache::In& ai = c.in[1][j];
+                    if (ai.kind == 1) {
+                        a = (c.useFog && !c.useBlendColor) ? 255u : (uint32_t)v->color.a;
+                    } else if (ai.kind == 2) {
+                        a = lodByte;
+                    } else {
+                        a = ai.b[3];
+                    }
+                }
+                w |= a << 24;
+                memcpy(out, &w, 4);
+                out++;
+            }
+            continue;
         }
         for (int j = 0; j < c.numInputs; j++) {
             const CpuTriCache::In& rgb = c.in[0][j];

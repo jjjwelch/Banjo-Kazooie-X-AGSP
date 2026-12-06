@@ -543,10 +543,19 @@ static void MeterFill(const float* buf, size_t tris, size_t fl, bool noDepth) {
 }
 
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
-    if (mCurFb == 0) MeterFill(buf, tris, mCur->numFloats, !mDepthTest); else gArmFillOtherFb++;
+    // the interpreter's CPU triangle path (tricache) writes the colour inputs already as bytes (packcolor): a vertex is
+    // its floats before the inputs, then 4 bytes for each input
+    static const int emitPacked = ArmCfgInt("packcolor", 1) && ArmCfgInt("tricache", 1);
+    size_t vfloats = mCur->numFloats;
+    if (emitPacked && mCur->numInputs > 0) {
+        size_t f0 = 0;
+        for (unsigned i = 0; i < mCur->firstInput; i++) f0 += mCur->attribSizes[i];
+        vfloats = f0 + mCur->numInputs;
+    }
+    if (mCurFb == 0) MeterFill(buf, tris, vfloats, !mDepthTest); else gArmFillOtherFb++;
     if (sTraceDraws > 0 && sTraceDraws <= 90) {
         float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
-        const size_t fl = mCur->numFloats;
+        const size_t fl = vfloats;
         for (size_t v = 0; v < tris * 3; v++) {
             const float* f = buf + v * fl;
             mnx = std::min(mnx, f[0] / (f[3] != 0 ? f[3] : 1)); mxx = std::max(mxx, f[0] / (f[3] != 0 ? f[3] : 1));
@@ -602,8 +611,8 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
         const unsigned ni = mCur->numInputs, isz = mCur->inputAlpha ? 4 : 3;
         const size_t pstride = fl * 4 + ni * 4;
         const size_t nv = 3 * tris;
-        if (pk.size() < pstride * nv) pk.resize(pstride * nv);
-        for (size_t v = 0; v < nv; v++) {
+        if (!emitPacked && pk.size() < pstride * nv) pk.resize(pstride * nv);
+        for (size_t v = 0; !emitPacked && v < nv; v++) {
             const float* s = buf + v * nf;
             uint8_t* d = pk.data() + v * pstride;
             memcpy(d, s, fl * 4);
@@ -617,7 +626,8 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
                 d += 4; s += isz;
             }
         }
-        uintptr_t pbase = (uintptr_t)pk.data();
+        const uint8_t* pkd = emitPacked ? (const uint8_t*)buf : pk.data();
+        uintptr_t pbase = (uintptr_t)pkd;
         // bk.ini dedupe=1: a vertex shared by several triangles goes to the driver once (it copies every byte it is given,
         // into slow memory: that copy is a fifth of the CPU's samples), and the triangles name it by index
         static const int dedupe = ArmCfgInt("dedupe", 1);
@@ -634,7 +644,7 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
             const size_t w = pstride / 4;
             nu = 0;
             for (size_t v = 0; v < nv; v++) {
-                const uint32_t* src = (const uint32_t*)(pk.data() + v * pstride);
+                const uint32_t* src = (const uint32_t*)(pkd + v * pstride);
                 uint32_t h = 2166136261u;
                 for (size_t k = 0; k < w; k++) h = (h ^ src[k]) * 16777619u;
                 h ^= h >> 15;
