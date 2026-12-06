@@ -194,6 +194,10 @@ static void XboxLogTickCosts(long long listNs, long long drawNs, int frames) {
 
 extern "C" void ResourceMgr_TakeLoadStats(uint32_t* count, double* ms, double* maxMs, uint32_t* maxId);
 extern "C" int ResourceMgr_TicksSinceMapChange(void);
+extern "C" uint32_t gLusxZipReads;
+extern "C" uint64_t gLusxZipReadCycles; // (nanoseconds on the console)
+extern double gXboxFileSeconds, gXboxBuildSeconds; // ResourceManager.cpp
+extern uint32_t gXboxResourceLoads;
 
 // The ticks that ran long in the 400 after a map change, one line each (what the map change's hitching is made of):
 // the display list's run, the replay, the asset loads that read something in (the game's thread, in that tick's time)
@@ -201,6 +205,18 @@ static void XboxLogHitch(long long listNs, long long drawNs) {
     uint32_t n, id;
     double loadMs, maxMs;
     ResourceMgr_TakeLoadStats(&n, &loadMs, &maxMs, &id);
+    // (taken every tick, so each line is its own tick's)
+    static uint32_t sZipReads, sResLoads;
+    static uint64_t sZipNs;
+    static double sFileS, sBuildS;
+    const uint32_t zipReads = gLusxZipReads - sZipReads, resLoads = gXboxResourceLoads - sResLoads;
+    const double zipMs = (double)(gLusxZipReadCycles - sZipNs) / 1e6, fileMs = (gXboxFileSeconds - sFileS) * 1e3,
+                 buildMs = (gXboxBuildSeconds - sBuildS) * 1e3;
+    sZipReads = gLusxZipReads;
+    sResLoads = gXboxResourceLoads;
+    sZipNs = gLusxZipReadCycles;
+    sFileS = gXboxFileSeconds;
+    sBuildS = gXboxBuildSeconds;
     const int since = ResourceMgr_TicksSinceMapChange();
     static int sLogged, sLastSince = 1 << 30;
     if (since < sLastSince) sLogged = 0;
@@ -210,8 +226,10 @@ static void XboxLogHitch(long long listNs, long long drawNs) {
     if (totalMs < 30.0 && loadMs < 8.0) return;
     sLogged++;
     SPDLOG_INFO("lus-x: hitch {} ticks after a map change: list {:.1f} ms + replay {:.1f} ms; {} loads reading {:.1f} ms "
-                "(longest {:.1f} ms, asset {})",
-                since, (double)listNs / 1e6, (double)drawNs / 1e6, n, loadMs, maxMs, id);
+                "(longest {:.1f} ms, asset {}); {} parts: {:.1f} ms getting the files ({} flash reads taking {:.1f} ms), "
+                "{:.1f} ms building",
+                since, (double)listNs / 1e6, (double)drawNs / 1e6, n, loadMs, maxMs, id, resLoads, fileMs, zipReads,
+                zipMs, buildMs);
 }
 
 static void XboxDrawTick(Gfx* Commands, int frames) {
