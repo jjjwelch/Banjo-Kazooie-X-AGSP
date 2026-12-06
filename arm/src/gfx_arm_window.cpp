@@ -25,6 +25,7 @@ void GfxWindowBackendArm::Init(const char* gameName, const char* apiName, bool, 
     SDL_DisplayMode dm;
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetHint(SDL_HINT_VIDEO_DOUBLE_BUFFER, ArmCfgInt("dblbuf", 0) ? "1" : "0"); // 1: SDL waits for the flip right after issuing it (the other scheme queues one frame deeper)
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS) != 0) {
         ArmLog("video: SDL_Init failed: %s\n", SDL_GetError());
         ArmExitNow();
