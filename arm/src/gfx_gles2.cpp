@@ -174,6 +174,8 @@ std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex)
         { "o_texture_edge", cc.opt_texture_edge },
         { "o_noise", cc.opt_noise && ArmCfgInt("noise", 0) != 0 },
         { "o_nowrap", ArmCfgInt("wrap", 0) == 0 },
+        { "o_noclampfs", ArmCfgInt("noclamp", 0) != 0 },          // bk.ini noclamp=1: no clamping of texture coordinates in the pixel shader
+        { "o_test_const", ArmCfgInt("shadertest", 0) == 2 },     // bk.ini shadertest=2: every pixel one flat colour (a speed test only)
         { "o_2cyc", cc.opt_2cyc },
         { "o_alpha_threshold", cc.opt_alpha_threshold },
         { "o_invisible", cc.opt_invisible },
@@ -206,7 +208,7 @@ std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex)
         { "append_formula", (InvokeFunc)append_formula },
         { "update_floats", (InvokeFunc)UpdateFloats },
         { "opengles", true },
-        { "texture", "texture2D" },
+        { "texture", ArmCfgInt("shadertest", 0) == 1 ? "NOTEX" : "texture2D" },   // shadertest=1: no texture reads (a speed test only)
         { "vOutColor", "gl_FragColor" },
     };
     if (vertex) {
@@ -214,7 +216,7 @@ std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex)
         ctx["attr"] = std::string("attribute");
         ctx["out"] = std::string("varying");
     } else {
-        ctx["GLSL_VERSION"] = std::string("#version 100\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nprecision mediump int;");
+        ctx["GLSL_VERSION"] = std::string("#version 100\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nprecision mediump int;\n#define NOTEX(s, c) vec4(0.5)");
         ctx["attr"] = std::string("varying");
         ctx["out"] = std::string("varying");
     }

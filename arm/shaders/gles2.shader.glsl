@@ -149,7 +149,9 @@
 
                 vec2 texSize@{i} = TEX_SIZE(@{i});
 
-                @if(!s && !t)
+                @if(o_noclampfs)
+                    vec2 vTexCoordAdj@{i} = vTexCoord@{i};
+                @elseif(!s && !t)
                     vec2 vTexCoordAdj@{i} = vTexCoord@{i};
                 @else
                     @if(s && t)
@@ -247,6 +249,9 @@
             @{vOutColor} = texel;
         @else
             @{vOutColor} = vec4(texel, 1.0);
+        @end
+        @if(o_test_const)
+            @{vOutColor} = vec4(0.4, 0.5, 0.6, 1.0);
         @end
 
     }
