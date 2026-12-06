@@ -1,6 +1,7 @@
 #include <time.h>
 #include <vector>
 extern "C" volatile int gArmStartHint;
+extern "C" { volatile int gArmShaderWarm; }
 #include <map>
 static std::map<const void*, std::pair<unsigned long long, unsigned long long>> sPrgIds;
 struct GpuProfRow { double ms; unsigned draws; unsigned long long tris; };
@@ -342,6 +343,9 @@ ShaderProgram* GfxRenderingAPIGles2::CreateAndLoadNewShader(uint64_t id0, uint64
     if (cc.usedTextures[1]) glUniform1i(glGetUniformLocation(p, "uTex1"), 1);
     sPrgIds[prg] = { (unsigned long long)id0, (unsigned long long)id1 };
     uint64_t dt = ArmNowMs() - t0;
+    if (!gArmShaderWarm) {   // met in the middle of play: saved, so the next start builds it up front
+        if (FILE* sf = fopen("shaders.txt", "a")) { fprintf(sf, "%016llx %016llx\n", (unsigned long long)id0, (unsigned long long)id1); fclose(sf); }
+    }
     ArmLog("shader: %016llx %016llx built in %llu ms (%zu floats)\n", (unsigned long long)id0, (unsigned long long)id1,
            (unsigned long long)dt, sNumFloats);
     return prg;
