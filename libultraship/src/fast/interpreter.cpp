@@ -3850,6 +3850,221 @@ void Interpreter::GfxSpModifyVertex(uint16_t vtx_idx, uint8_t where, uint32_t va
     v->v = t;
 }
 
+#ifdef LUS_ARM
+// The state a triangle is drawn under, worked out once for the run of triangles that follow one another with no state
+// command between (Interpreter::mHwFast, kept by gfx_step): the combiner, the shader, each texture's size and scale, the
+// constant colours. On the console that was ~7 us a triangle, for a state that changes once in 5-10 triangles.
+struct Interpreter::CpuTriCache {
+    bool valid = false;
+    bool zFrom01 = false, invertY = false;
+    uint8_t numInputs = 0;
+    bool useAlpha = false, useFog = false, useBlendColor = false, useGrayscale = false, linear = false, lodHack = false;
+    bool used[2] = {};
+    bool clampS[2] = {}, clampT[2] = {};
+    struct Tex {
+        float su, sv;       // the coordinate's scale (the tile's shift, and 1/32)
+        float uls4, ult4;   // the tile's origin
+        float invW, invH;   // 1 / the texture's size
+        float clampSv, clampTv;
+    } tex[2] = {};
+    float fog[4] = {};      // fog colour, and the blend factor when it is the blend colour's (else the vertex's alpha)
+    float gray[4] = {};
+    struct In {
+        uint8_t kind = 0;   // 0 constant, 1 the vertex's shade, 2 the LOD fraction hack
+        float c[4] = {};    // constant rgb and a
+    } in[2][8];
+};
+
+extern "C" int ArmCfgInt(const char* key, int def);
+static float sByteToFloat[256];
+static bool sByteToFloatReady;
+
+void Interpreter::BuildCpuTriCache(CpuTriCache& c, ColorCombiner* comb, bool useAlpha, bool useFog, bool useBlendColor,
+                                   bool useGrayscale, uint8_t numInputs, const bool usedTextures[2],
+                                   const uint32_t effTile[2], const uint32_t texW[2], const uint32_t texH[2],
+                                   const uint32_t texW2[2], const uint32_t texH2[2], uint32_t tm) {
+    if (!sByteToFloatReady) {
+        for (int i = 0; i < 256; i++) {
+            sByteToFloat[i] = i / 255.0f;
+        }
+        sByteToFloatReady = true;
+    }
+    const GfxClipParameters clip = mRapi->GetClipParameters();
+    c.zFrom01 = clip.z_is_from_0_to_1;
+    c.invertY = clip.invertY;
+    c.numInputs = numInputs > 8 ? 8 : numInputs;
+    c.useAlpha = useAlpha;
+    c.useFog = useFog;
+    c.useBlendColor = useBlendColor;
+    c.useGrayscale = useGrayscale;
+    c.linear = (mRdp->other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT;
+    for (int t = 0; t < 2; t++) {
+        c.used[t] = usedTextures[t];
+        if (!usedTextures[t]) {
+            continue;
+        }
+        const auto& tile = mRdp->texture_tile[effTile[t]];
+        const int shifts = tile.shifts, shiftt = tile.shiftt;
+        float ks = 1.0f, kt = 1.0f;
+        if (shifts != 0) {
+            ks = shifts <= 10 ? 1.0f / (1 << shifts) : (float)(1 << (16 - shifts));
+        }
+        if (shiftt != 0) {
+            kt = shiftt <= 10 ? 1.0f / (1 << shiftt) : (float)(1 << (16 - shiftt));
+        }
+        CpuTriCache::Tex& x = c.tex[t];
+        x.su = ks / 32.0f;   // (all powers of two: the same value as dividing by 32, then by the shift)
+        x.sv = kt / 32.0f;
+        x.uls4 = tile.uls / 4.0f;
+        x.ult4 = tile.ult / 4.0f;
+        x.invW = 1.0f / texW[t];
+        x.invH = 1.0f / texH[t];
+        c.clampS[t] = (tm & (1 << 2 * t)) != 0;
+        c.clampT[t] = (tm & (1 << 2 * t + 1)) != 0;
+        x.clampSv = (texW2[t] - 0.5f) / texW[t];
+        x.clampTv = (texH2[t] - 0.5f) / texH[t];
+    }
+    if (useFog) {
+        if (useBlendColor) {
+            c.fog[0] = mRdp->blend_color.r / 255.0f;
+            c.fog[1] = mRdp->blend_color.g / 255.0f;
+            c.fog[2] = mRdp->blend_color.b / 255.0f;
+            c.fog[3] = mRdp->fog_color.a / 255.0f;
+        } else {
+            c.fog[0] = mRdp->fog_color.r / 255.0f;
+            c.fog[1] = mRdp->fog_color.g / 255.0f;
+            c.fog[2] = mRdp->fog_color.b / 255.0f;
+        }
+    }
+    if (useGrayscale) {
+        c.gray[0] = mRdp->grayscale_color.r / 255.0f;
+        c.gray[1] = mRdp->grayscale_color.g / 255.0f;
+        c.gray[2] = mRdp->grayscale_color.b / 255.0f;
+        c.gray[3] = mRdp->grayscale_color.a / 255.0f;
+    }
+    c.lodHack = (mRdp->other_mode_l & G_TL_LOD) != 0;
+    for (int j = 0; j < c.numInputs; j++) {
+        for (int k = 0; k < 1 + (useAlpha ? 1 : 0); k++) {
+            CpuTriCache::In& in = c.in[k][j];
+            const auto mapping = comb->shader_input_mapping[k][j];
+            RGBA tmp{};
+            const RGBA* color = nullptr;
+            in.kind = 0;
+            switch (mapping) {
+                case G_CCMUX_PRIMITIVE: color = &mRdp->prim_color; break;
+                case G_CCMUX_SHADE: in.kind = 1; break;
+                case G_CCMUX_ENVIRONMENT: color = &mRdp->env_color; break;
+                case G_CCMUX_PRIMITIVE_ALPHA: tmp.r = tmp.g = tmp.b = mRdp->prim_color.a; color = &tmp; break;
+                case G_CCMUX_ENV_ALPHA: tmp.r = tmp.g = tmp.b = mRdp->env_color.a; color = &tmp; break;
+                case G_CCMUX_PRIM_LOD_FRAC: tmp.r = tmp.g = tmp.b = mRdp->prim_lod_fraction; color = &tmp; break;
+                case G_CCMUX_LOD_FRACTION:
+                    if (c.lodHack) {
+                        in.kind = 2;   // from the first vertex's w, per triangle
+                    } else {
+                        tmp.r = tmp.g = tmp.b = tmp.a = 255;
+                        color = &tmp;
+                    }
+                    break;
+                case G_CCMUX_KEY_CENTER: color = &mRdp->key_center; break;
+                case G_CCMUX_KEY_SCALE: color = &mRdp->key_scale; break;
+                case G_CCMUX_CONVERT_K4: tmp.r = tmp.g = tmp.b = mRdp->convert_k[4]; color = &tmp; break;
+                case G_CCMUX_CONVERT_K5: tmp.r = tmp.g = tmp.b = mRdp->convert_k[5]; color = &tmp; break;
+                case G_ACMUX_PRIM_LOD_FRAC: tmp.a = mRdp->prim_lod_fraction; color = &tmp; break;
+                default: color = &tmp; break;
+            }
+            if (color != nullptr) {
+                in.c[0] = color->r / 255.0f;
+                in.c[1] = color->g / 255.0f;
+                in.c[2] = color->b / 255.0f;
+                in.c[3] = color->a / 255.0f;
+            }
+        }
+    }
+    c.valid = true;
+}
+
+void Interpreter::EmitCpuTri(const CpuTriCache& c, LoadedVertex* const v_arr[3], bool is_rect) {
+    float* out = mBufVbo + mBufVboLen;
+    const float uvAdd = (c.linear && !is_rect) ? 0.5f : 0.0f;
+    float lodVal = 1.0f;
+    if (c.lodHack) {
+        float d = (v_arr[0]->w - 3000.0f) / 3000.0f;
+        d = d < 0.0f ? 0.0f : d > 1.0f ? 1.0f : d;
+        lodVal = sByteToFloat[(uint8_t)(d * 255.0f)];
+    }
+    for (int i = 0; i < 3; i++) {
+        const LoadedVertex* v = v_arr[i];
+        float z = v->z;
+        if (c.zFrom01) {
+            z = (z + v->w) / 2.0f;
+        }
+        *out++ = v->x;
+        *out++ = c.invertY ? -v->y : v->y;
+        *out++ = z;
+        *out++ = v->w;
+        for (int t = 0; t < 2; t++) {
+            if (!c.used[t]) {
+                continue;
+            }
+            const CpuTriCache::Tex& x = c.tex[t];
+            *out++ = (v->u * x.su - x.uls4 + uvAdd) * x.invW;
+            *out++ = (v->v * x.sv - x.ult4 + uvAdd) * x.invH;
+            if (c.clampS[t]) {
+                *out++ = x.clampSv;
+            }
+            if (c.clampT[t]) {
+                *out++ = x.clampTv;
+            }
+        }
+        if (c.useFog) {
+            *out++ = c.fog[0];
+            *out++ = c.fog[1];
+            *out++ = c.fog[2];
+            *out++ = c.useBlendColor ? c.fog[3] : sByteToFloat[v->color.a];
+        }
+        if (c.useGrayscale) {
+            *out++ = c.gray[0];
+            *out++ = c.gray[1];
+            *out++ = c.gray[2];
+            *out++ = c.gray[3];
+        }
+        for (int j = 0; j < c.numInputs; j++) {
+            const CpuTriCache::In& rgb = c.in[0][j];
+            if (rgb.kind == 1) {
+                *out++ = sByteToFloat[v->color.r];
+                *out++ = sByteToFloat[v->color.g];
+                *out++ = sByteToFloat[v->color.b];
+            } else if (rgb.kind == 2) {
+                *out++ = lodVal;
+                *out++ = lodVal;
+                *out++ = lodVal;
+            } else {
+                *out++ = rgb.c[0];
+                *out++ = rgb.c[1];
+                *out++ = rgb.c[2];
+            }
+            if (c.useAlpha) {
+                const CpuTriCache::In& a = c.in[1][j];
+                if (a.kind == 1) {
+                    // (shade alpha is 100% for standard fog; the blend colour's mode keeps it: fog alpha is its factor)
+                    *out++ = (c.useFog && !c.useBlendColor) ? 1.0f : sByteToFloat[v->color.a];
+                } else if (a.kind == 2) {
+                    *out++ = lodVal;
+                } else {
+                    *out++ = a.c[3];
+                }
+            }
+        }
+    }
+    mBufVboLen = (size_t)(out - mBufVbo);
+    if (++mBufVboNumTris == MAX_TRI_BUFFER) {
+        Flush();
+    }
+}
+
+static Interpreter::CpuTriCache sCpuTri;
+#endif
+
 void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
     struct LoadedVertex* v1 = &mRsp->loaded_vertices[vtx1_idx];
     struct LoadedVertex* v2 = &mRsp->loaded_vertices[vtx2_idx];
@@ -3970,6 +4185,22 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         EnsureLit(v2);
         EnsureLit(v3);
     }
+#ifdef LUS_ARM
+    // no state command since the last triangle drew: its state is still the one cached (Interpreter::mHwFast, kept
+    // by gfx_step), and the draw's own checks (shader, blend, sampler, textures) would all find nothing to change
+    // (not a rectangle: its command sets the combiner and the tile for itself before it draws, as mHwFast still says the old)
+    static const int triCache = ArmCfgInt("tricache", 1);
+    if (triCache && !hwVerts && !is_rect && mHwFast && sCpuTri.valid) {
+        XboxTimed timedFast(sXboxSlowCycles);
+        if (mHwTris > 0) {
+            Flush();
+        }
+        mCpuTriangles++;
+        EmitCpuTri(sCpuTri, v_arr, is_rect);
+        return;
+    }
+    sCpuTri.valid = false;
+#endif
     mHwFast = false;
     XboxTimed timed(sXboxSlowCycles);
 #else
@@ -4424,6 +4655,16 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     mCpuTriangles++;
 #endif
 
+#ifdef LUS_ARM
+    static const int triCacheOn = ArmCfgInt("tricache", 1);
+    if (!hwVerts && triCacheOn) {
+        BuildCpuTriCache(sCpuTri, comb, use_alpha, use_fog, use_blend_color, use_grayscale, numInputs, usedTextures,
+                         effective_tile, tex_width, tex_height, tex_width2, tex_height2, tm);
+        EmitCpuTri(sCpuTri, v_arr, is_rect);
+        mHwFast = !is_rect;   // the next triangle, with no state command between, takes the cached state
+        return;
+    }
+#endif
     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
 
     for (int i = 0; i < 3; i++) {

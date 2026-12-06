@@ -502,6 +502,14 @@ class Interpreter {
     void GfxSpVertex(size_t numVertices, size_t destIndex, const F3DVtx* vertices);
     void GfxSpModifyVertex(uint16_t vtxIdx, uint8_t where, uint32_t val);
     void GfxSpTri1(uint8_t vtx1Idx, uint8_t vtx2Idx, uint8_t vtx3Idx, bool isRect);
+#ifdef LUS_ARM
+    struct CpuTriCache;
+    void BuildCpuTriCache(CpuTriCache& c, ColorCombiner* comb, bool useAlpha, bool useFog, bool useBlendColor,
+                          bool useGrayscale, uint8_t numInputs, const bool usedTextures[2], const uint32_t effTile[2],
+                          const uint32_t texW[2], const uint32_t texH[2], const uint32_t texW2[2],
+                          const uint32_t texH2[2], uint32_t tm);
+    void EmitCpuTri(const CpuTriCache& c, LoadedVertex* const v[3], bool isRect);
+#endif
     void GfxSpGeometryMode(uint32_t clear, uint32_t set);
     void GfxSpExtraGeometryMode(uint32_t clear, uint32_t set);
     void GfxSpMovememF3dex2(uint8_t index, uint8_t offset, const void* data);
