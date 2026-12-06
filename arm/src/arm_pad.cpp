@@ -79,6 +79,7 @@ static int Stick(int v, int dead) {
 }
 
 // N64 button bits (OSContPad.button)
+extern "C" { volatile int gArmStartHint; }
 enum { N_A = 0x8000, N_B = 0x4000, N_Z = 0x2000, N_START = 0x1000, N_DU = 0x0800, N_DD = 0x0400, N_DL = 0x0200,
        N_DR = 0x0100, N_L = 0x0020, N_R = 0x0010, N_CU = 0x0008, N_CD = 0x0004, N_CL = 0x0002, N_CR = 0x0001 };
 
@@ -109,7 +110,7 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
     if (act & PM_Z) b |= N_Z;
     if (act & PM_L) b |= N_L;
     if (act & PM_R) b |= N_R;
-    if (act & PM_START) b |= N_START;
+    if (act & PM_START) { b |= N_START; gArmStartHint = 45; }   // the picture behind the pause menu is kept while this counts down
     if (act & PM_CU) b |= N_CU;
     if (act & PM_CD) b |= N_CD;
     if (act & PM_CL) b |= N_CL;

@@ -1,5 +1,6 @@
 #include <time.h>
 #include <vector>
+extern "C" volatile int gArmStartHint;
 #include <map>
 static std::map<const void*, std::pair<unsigned long long, unsigned long long>> sPrgIds;
 struct GpuProfRow { double ms; unsigned draws; unsigned long long tris; };
@@ -948,7 +949,11 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
         }
     }
     static const int keepScene = ArmCfgInt("pausebg", 1);
-    if (keepScene && fb.width && fb.height && !sPauseFrame) {
+    // the copy of the finished picture makes the GPU draw the frame out early (a few ms), so it is only taken
+    // around a press of Start (pausebg=2 takes it every frame)
+    bool wantCopy = keepScene == 2 || gArmStartHint > 0;
+    if (gArmStartHint > 0) gArmStartHint = gArmStartHint - 1;
+    if (keepScene && wantCopy && fb.width && fb.height && !sPauseFrame) {
         if (!sLastScene) {
             glGenTextures(1, &sLastScene);
             glActiveTexture(GL_TEXTURE0); mActiveUnit = 0;
