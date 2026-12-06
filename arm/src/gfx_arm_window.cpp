@@ -183,7 +183,7 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
                     ArmLog("video: dynres: %d of %d frames late, picture now %ux%u\n", late, frames, mRenderW, mRenderH);
                     if (total - lastUp < 900) upBackoff = upBackoff < 8 ? upBackoff * 2 : 8; // grew back and got late again: wait longer
                     lastChange = total;
-                } else if (late == 0 && curW < maxW && total - lastChange > 450 * upBackoff) { // 15 s on time (more after a failed try)
+                } else if (late <= 1 && curW < maxW && total - lastChange > 450 * upBackoff) { // 15 s on time, a stray late frame allowed (more after a failed try)
                     level--;
                     int w = maxW - 32 * level; if (w > maxW) w = maxW;
                     mRenderW = (uint32_t)w; mRenderH = (uint32_t)(w * maxH / maxW);
