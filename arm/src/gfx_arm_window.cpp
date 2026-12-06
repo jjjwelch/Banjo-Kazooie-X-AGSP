@@ -207,6 +207,14 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
         ArmLog("video: GL driver per frame: %.1f texture uploads taking %.2f ms (%.0f KB), %.1f draws taking %.2f ms\n",
                (double)gArmGlTexN / sN, gArmGlTexNs / 1e6 / sN, gArmGlTexBytes / 1024.0 / sN, (double)gArmGlDrawN / sN, gArmGlDrawNs / 1e6 / sN);
         ArmLog("video: vertices to the driver per frame: %.0f of %.0f (shared ones sent once)\n", (double)gArmGlVertOut / sN, (double)gArmGlVertIn / sN);
+        {
+            extern double gArmFillArea, gArmFillMaxTri, gArmFillBigArea;
+            extern unsigned gArmFillBig, gArmFillTris, gArmFillOtherFb;
+            ArmLog("video: fill per frame: %.2f screens of triangles drawn (overdraw), %.1f triangles, %.2f of them a quarter of the screen or more (%.2f screens of the %.2f); the biggest triangle %.0f%% of the screen; %.1f draws to other buffers\n",
+                   gArmFillArea / sN, (double)gArmFillTris / sN, (double)gArmFillBig / sN, gArmFillBigArea / sN, gArmFillArea / sN,
+                   gArmFillMaxTri * 100.0, (double)gArmFillOtherFb / sN);
+            gArmFillArea = gArmFillMaxTri = gArmFillBigArea = 0; gArmFillBig = gArmFillTris = gArmFillOtherFb = 0;
+        }
         gArmGlVertIn = gArmGlVertOut = 0;
         gArmGlTexNs = gArmGlDrawNs = gArmGlTexBytes = 0; gArmGlTexN = gArmGlDrawN = 0;
         if (experiment && gArmExpPhase < 3) gArmExpPhase++;

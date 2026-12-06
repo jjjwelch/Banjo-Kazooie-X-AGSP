@@ -510,7 +510,37 @@ static unsigned ArmFbSample(int w, int h) { // colour sum of a pixel left of the
 }
 static const uint16_t* sIdx; static size_t sIdxCount;
 static int sTraceDraws = 0; // >0: log the draws made after a pause copy back
+// the fill meter (the video log line "fill"): the screen's area, in triangles, drawn a frame (an overdraw of 2.0 is every pixel
+// drawn twice), the triangles that cover a quarter of the screen or more, and the biggest one. A mesh or a rectangle drawn far
+// larger than it needs to be shows here, as the GPU's fill is what it costs (the Mali-400 has little of it)
+double gArmFillArea, gArmFillMaxTri, gArmFillBigArea;
+unsigned gArmFillBig, gArmFillTris, gArmFillOtherFb;
+static void MeterFill(const float* buf, size_t tris, size_t fl) {
+    for (size_t t = 0; t < tris; t++) {
+        const float* a = buf + (t * 3) * fl;
+        const float* b = a + fl;
+        const float* c = b + fl;
+        if (a[3] <= 0.f || b[3] <= 0.f || c[3] <= 0.f) continue;   // (behind the eye: the clipper's, not worth the meter)
+        const float ax = a[0] / a[3], ay = a[1] / a[3], bx = b[0] / b[3], by = b[1] / b[3], cx = c[0] / c[3], cy = c[1] / c[3];
+        double area = 0.5 * std::fabs((double)(bx - ax) * (cy - ay) - (double)(cx - ax) * (by - ay));   // of the 4.0 of the screen
+        // only what lies on the screen: the triangle's box clipped to it, against the box
+        const float mnx = std::min(ax, std::min(bx, cx)), mxx = std::max(ax, std::max(bx, cx));
+        const float mny = std::min(ay, std::min(by, cy)), mxy = std::max(ay, std::max(by, cy));
+        const float bw = mxx - mnx, bh = mxy - mny;
+        if (bw <= 0.f || bh <= 0.f) continue;
+        const float cw = std::max(0.f, std::min(mxx, 1.f) - std::max(mnx, -1.f));
+        const float ch = std::max(0.f, std::min(mxy, 1.f) - std::max(mny, -1.f));
+        area *= (double)(cw * ch) / ((double)bw * bh);
+        const double frac = area / 4.0;
+        gArmFillArea += frac;
+        gArmFillTris++;
+        if (frac >= 0.25) { gArmFillBig++; gArmFillBigArea += frac; }
+        if (frac > gArmFillMaxTri) gArmFillMaxTri = frac;
+    }
+}
+
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
+    if (mCurFb == 0) MeterFill(buf, tris, mCur->numFloats); else gArmFillOtherFb++;
     if (sTraceDraws > 0 && sTraceDraws <= 90) {
         float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
         const size_t fl = mCur->numFloats;
