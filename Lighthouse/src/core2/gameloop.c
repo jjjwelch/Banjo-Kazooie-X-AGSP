@@ -106,11 +106,11 @@ void func_802E3854(void){
  * (or when reset_on_load is set). */
 #ifdef LUS_ARM
 #include <time.h>
-static double sChgMs[16];
-static const char* sChgName[16];
+static double sChgMs[48];
+static const char* sChgName[48];
 static int sChgN;
 static double armNowMs(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
-#define CHG_MARK(name) do { sChgName[sChgN] = (name); sChgMs[sChgN++] = armNowMs(); } while (0)
+#define CHG_MARK(name) do { if (sChgN < 48) { sChgName[sChgN] = (name); sChgMs[sChgN++] = armNowMs(); } } while (0)
 #else
 #define CHG_MARK(name) ((void)0)
 #endif
