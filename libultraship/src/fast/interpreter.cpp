@@ -1581,11 +1581,66 @@ void Interpreter::TextureCacheClear() {
 #endif
 }
 
+#ifdef LUS_ARM
+static bool sShadersWarm;
+void Interpreter::PrecompileShaders() {
+    sShadersWarm = true;
+    // the shaders the game is known to need (a compile is 15-30 ms on the console: a hitch in the middle of play), built
+    // now, with any a later session met and saved in shaders.txt (the backend appends them there)
+    {
+        static const uint64_t known[][2] = {
+        { 0x020d030d1000121cull, 0xfffffffffffc0010ull },
+        { 0x0000000010001000ull, 0xfffffffffffc0000ull },
+        { 0x020d030d01081218ull, 0xfffffffffffc0011ull },
+        { 0x020d030d01081218ull, 0xfffffffffffc0010ull },
+        { 0x0000000001080108ull, 0xfffffffffffc0001ull },
+        { 0x0000000001082821ull, 0xfffffffffffc0001ull },
+        { 0x0000000001080108ull, 0xfffffffffffc0021ull },
+        { 0x020dd00001088000ull, 0xfffffffffffc0010ull },
+        { 0x020d020d0108818aull, 0xfffffffffffc0011ull },
+        { 0x020d030d1000121cull, 0xfffffffffffc0011ull },
+        { 0x020d030d01081218ull, 0xfffffffffffc0031ull },
+        { 0x020d020d0108818aull, 0xfffffffffffc0010ull },
+        { 0x0000000080008000ull, 0xfffffffffffc0001ull },
+        { 0x0000000001088000ull, 0xfffffffffffc0001ull },
+        { 0x020d020d0108818aull, 0xfffffffffffc0031ull },
+        { 0xd000d0000a088000ull, 0xfffffffffffc0011ull },
+        { 0xd000d0000a088000ull, 0xfffffffffffc0811ull },
+        { 0x020dd00001088000ull, 0xfffffffffffc0011ull },
+        { 0x0000000010001000ull, 0xfffffffffffc0001ull },
+        { 0x0000000080000108ull, 0xfffffffffffc0000ull },
+        { 0x0000000001081000ull, 0xfffffffffffc0001ull },
+        { 0x020d030d1000121cull, 0xfffffffffffc0031ull }
+        };
+        gArmShaderWarm = 1;
+        uint64_t t0 = (uint64_t)clock();
+        int n = 0;
+        for (auto& k : known) {
+            if (mRapi->LookupShader(k[0], k[1]) == nullptr) { LookupOrCreateShaderProgram(k[0], k[1]); n++; }
+        }
+        if (FILE* f = fopen("shaders.txt", "r")) {
+            unsigned long long a, b;
+            while (fscanf(f, "%llx %llx", &a, &b) == 2) {
+                if (mRapi->LookupShader(a, b) == nullptr) { LookupOrCreateShaderProgram(a, b); n++; }
+            }
+            fclose(f);
+        }
+        gArmShaderWarm = 0;
+        mRenderingState.mShaderProgram = nullptr;
+        SPDLOG_INFO("lus-x: {} shaders built at start, {} ms of CPU", n, (long long)((clock() - t0) * 1000 / CLOCKS_PER_SEC));
+    }
+}
+#endif
+
 void Interpreter::ShaderCacheClear() {
     mColorCombinerPool.clear();
     mPrevCombiner = mColorCombinerPool.end();
     mRenderingState.mShaderProgram = nullptr;
     mRapi->ClearShaderCache();
+#ifdef LUS_ARM
+    // (the filter setting is in the shaders: the ones built before it was set, or now cleared, are built again now)
+    PrecompileShaders();
+#endif
 }
 
 bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
@@ -7682,52 +7737,6 @@ void Interpreter::Init(class GfxWindowBackend* wapi, class GfxRenderingAPI* rapi
 
     // Pre-allocate texture cache buckets to prevent rehash-induced iterator invalidation.
     mTextureCache.map.reserve(TEXTURE_CACHE_MAX_SIZE);
-#ifdef LUS_ARM
-    // the shaders the game is known to need (a compile is 15-30 ms on the console: a hitch in the middle of play), built
-    // now, with any a later session met and saved in shaders.txt (the backend appends them there)
-    {
-        static const uint64_t known[][2] = {
-        { 0x020d030d1000121cull, 0xfffffffffffc0010ull },
-        { 0x0000000010001000ull, 0xfffffffffffc0000ull },
-        { 0x020d030d01081218ull, 0xfffffffffffc0011ull },
-        { 0x020d030d01081218ull, 0xfffffffffffc0010ull },
-        { 0x0000000001080108ull, 0xfffffffffffc0001ull },
-        { 0x0000000001082821ull, 0xfffffffffffc0001ull },
-        { 0x0000000001080108ull, 0xfffffffffffc0021ull },
-        { 0x020dd00001088000ull, 0xfffffffffffc0010ull },
-        { 0x020d020d0108818aull, 0xfffffffffffc0011ull },
-        { 0x020d030d1000121cull, 0xfffffffffffc0011ull },
-        { 0x020d030d01081218ull, 0xfffffffffffc0031ull },
-        { 0x020d020d0108818aull, 0xfffffffffffc0010ull },
-        { 0x0000000080008000ull, 0xfffffffffffc0001ull },
-        { 0x0000000001088000ull, 0xfffffffffffc0001ull },
-        { 0x020d020d0108818aull, 0xfffffffffffc0031ull },
-        { 0xd000d0000a088000ull, 0xfffffffffffc0011ull },
-        { 0xd000d0000a088000ull, 0xfffffffffffc0811ull },
-        { 0x020dd00001088000ull, 0xfffffffffffc0011ull },
-        { 0x0000000010001000ull, 0xfffffffffffc0001ull },
-        { 0x0000000080000108ull, 0xfffffffffffc0000ull },
-        { 0x0000000001081000ull, 0xfffffffffffc0001ull },
-        { 0x020d030d1000121cull, 0xfffffffffffc0031ull }
-        };
-        gArmShaderWarm = 1;
-        uint64_t t0 = (uint64_t)clock();
-        int n = 0;
-        for (auto& k : known) {
-            if (mRapi->LookupShader(k[0], k[1]) == nullptr) { LookupOrCreateShaderProgram(k[0], k[1]); n++; }
-        }
-        if (FILE* f = fopen("shaders.txt", "r")) {
-            unsigned long long a, b;
-            while (fscanf(f, "%llx %llx", &a, &b) == 2) {
-                if (mRapi->LookupShader(a, b) == nullptr) { LookupOrCreateShaderProgram(a, b); n++; }
-            }
-            fclose(f);
-        }
-        gArmShaderWarm = 0;
-        mRenderingState.mShaderProgram = nullptr;
-        SPDLOG_INFO("lus-x: {} shaders built at start, {} ms of CPU", n, (long long)((clock() - t0) * 1000 / CLOCKS_PER_SEC));
-    }
-#endif
 }
 
 void Interpreter::Destroy() {
@@ -7776,6 +7785,9 @@ bool Interpreter::ViewportMatchesRendererResolution() {
 }
 
 void Interpreter::StartFrame() {
+#ifdef LUS_ARM
+    if (!sShadersWarm) PrecompileShaders();   // (the first frame: the texture filter is set by now)
+#endif
     mWapi->GetDimensions(&mGfxCurrentWindowDimensions.width, &mGfxCurrentWindowDimensions.height, &mCurWindowPosX,
                          &mCurWindowPosY);
     if (mCurDimensions.height == 0) {
