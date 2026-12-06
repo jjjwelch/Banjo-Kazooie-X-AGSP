@@ -750,11 +750,21 @@ void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint3
     }
     glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
     if (fb.width != w || fb.height != h) {
+        // (the textures bound when the picture's size changes stay bound: the interpreter doesn't bind a texture it
+        // already holds, and an unbound unit samples black: the ground went black after a resize)
+        const GLuint keep[2] = { mBoundTex[0], mBoundTex[1] };
+        const int8_t keepUnit = mActiveUnit;
+        glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        mBoundTex[0] = mBoundTex[1] = 0;
+        glBindTexture(GL_TEXTURE_2D, keep[0]);
+        for (int u = 1; u >= 0; u--) {
+            glActiveTexture(GL_TEXTURE0 + u);
+            glBindTexture(GL_TEXTURE_2D, keep[u]);
+        }
+        if (keepUnit >= 0) glActiveTexture(GL_TEXTURE0 + keepUnit);
+        mActiveUnit = keepUnit;
         if (hasDepth) {
             glBindRenderbuffer(GL_RENDERBUFFER, fb.rbo);
             glRenderbufferStorage(GL_RENDERBUFFER, DepthFmt(), w, h);
