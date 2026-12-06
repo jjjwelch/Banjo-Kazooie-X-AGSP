@@ -14,6 +14,8 @@ namespace Fast {
 struct ShaderProgram {
     GLuint program;
     uint8_t numInputs;
+    uint8_t firstInput;   // index of the first colour input among the attributes
+    bool inputAlpha;
     bool usedTextures[2];
     uint8_t numFloats;
     GLint attribLocations[16];

@@ -318,6 +318,9 @@ ShaderProgram* GfxRenderingAPIGles2::CreateAndLoadNewShader(uint64_t id0, uint64
     }
     if (cc.opt_fog) attr("aFog", 4);
     if (cc.opt_grayscale) attr("aGrayscaleColor", 4);
+    prg->firstInput = (uint8_t)cnt;
+    prg->inputAlpha = cc.opt_alpha;
+    prg->numInputs = (uint8_t)cc.numInputs;
     for (int i = 0; i < cc.numInputs; i++) {
         char name[16];
         snprintf(name, sizeof(name), "aInput%d", i + 1);
@@ -539,6 +542,45 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
     }
     SetPerDrawUniforms();
     // client arrays: no buffer object to reallocate for each draw
+    static const int packColor = ArmCfgInt("packcolor", 1);
+    if (packColor && mCur->numInputs > 0) {
+        // the colour inputs (0..1) go to the driver as bytes: a vertex of 80 bytes becomes 44 (the driver copies it all, into memory
+        // the CPU writes slowly)
+        static std::vector<uint8_t> pk;
+        const unsigned nf = mCur->numFloats;
+        unsigned fl = 0;                                   // floats before the colour inputs
+        for (unsigned i = 0; i < mCur->firstInput; i++) fl += mCur->attribSizes[i];
+        const unsigned ni = mCur->numInputs, isz = mCur->inputAlpha ? 4 : 3;
+        const size_t pstride = fl * 4 + ni * 4;
+        const size_t nv = 3 * tris;
+        if (pk.size() < pstride * nv) pk.resize(pstride * nv);
+        for (size_t v = 0; v < nv; v++) {
+            const float* s = buf + v * nf;
+            uint8_t* d = pk.data() + v * pstride;
+            memcpy(d, s, fl * 4);
+            d += fl * 4; s += fl;
+            for (unsigned k = 0; k < ni; k++) {
+                for (unsigned j = 0; j < 4; j++) {
+                    float x = j < isz ? s[j] : 1.0f;
+                    x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
+                    d[j] = (uint8_t)(x * 255.0f + 0.5f);
+                }
+                d += 4; s += isz;
+            }
+        }
+        size_t off = 0, fpos = 0;
+        for (unsigned i = 0; i < mCur->numAttribs; i++) {
+            if (i < mCur->firstInput) {
+                if (mCur->attribLocations[i] >= 0)
+                    glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_FLOAT, GL_FALSE, pstride, pk.data() + fpos * 4);
+                fpos += mCur->attribSizes[i];
+            } else {
+                if (mCur->attribLocations[i] >= 0)
+                    glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_UNSIGNED_BYTE, GL_TRUE, pstride, pk.data() + fl * 4 + (i - mCur->firstInput) * 4);
+            }
+        }
+        (void)off;
+    } else {
     const size_t stride = mCur->numFloats * sizeof(float);
     size_t pos = 0;
     for (unsigned i = 0; i < mCur->numAttribs; i++) {
@@ -546,6 +588,7 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
             glVertexAttribPointer(mCur->attribLocations[i], mCur->attribSizes[i], GL_FLOAT, GL_FALSE, stride, buf + pos);
         }
         pos += mCur->attribSizes[i];
+    }
     }
     {
         unsigned long long t0 = GlNowNs();
