@@ -770,7 +770,14 @@ SaveData* Convert_JSONToSaveData(int32_t fileNum) {
     return saveData;
 }
 
+#ifdef LUS_ARM
+extern "C" void SaveManager_FlushPendingWrites(void);
+#define FLUSH_PENDING_WRITES_EARLY() SaveManager_FlushPendingWrites()
+#else
+#define FLUSH_PENDING_WRITES_EARLY() ((void)0)
+#endif
 static void LoadGlobalData() {
+    FLUSH_PENDING_WRITES_EARLY();
     std::string globalPath = SaveManager_GetSavePath("global.json");
     if (!fs::exists(globalPath)) {
         return;
@@ -813,7 +820,7 @@ static void LoadGlobalData() {
     }
 }
 
-static bool WriteFileAtomically(const std::filesystem::path& path, const std::string& contents) {
+static bool WriteFileAtomicallyNow(const std::filesystem::path& path, const std::string& contents) {
     const std::filesystem::path tempPath = path.parent_path() / (path.filename().string() + ".tmp");
     std::error_code ec;
     {
@@ -841,6 +848,63 @@ static bool WriteFileAtomically(const std::filesystem::path& path, const std::st
     return true;
 }
 
+#ifdef LUS_ARM
+// The console: a save writes two files on the flash (20-70 ms, in the middle of a map change). They are queued and written
+// by a thread 100 ms later (or by whoever reads a save file first, and at exit, SaveManager_FlushPendingWrites).
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+static std::mutex sPendingMutex;
+static std::condition_variable sPendingCv;
+static std::map<std::filesystem::path, std::string> sPendingWrites;
+static std::chrono::steady_clock::time_point sPendingLast;
+static bool sPendingThread;
+
+static void FlushPendingLocked() {
+    for (auto& [path, contents] : sPendingWrites) {
+        WriteFileAtomicallyNow(path, contents);
+    }
+    sPendingWrites.clear();
+}
+
+extern "C" void SaveManager_FlushPendingWrites(void) {
+    std::lock_guard<std::mutex> lock(sPendingMutex);
+    FlushPendingLocked();
+}
+
+static void PendingThread() {
+    std::unique_lock<std::mutex> lock(sPendingMutex);
+    for (;;) {
+        if (sPendingWrites.empty()) {
+            sPendingCv.wait(lock);
+        } else if (std::chrono::steady_clock::now() - sPendingLast >= std::chrono::milliseconds(100)) {
+            FlushPendingLocked();
+        } else {
+            sPendingCv.wait_for(lock, std::chrono::milliseconds(30));
+        }
+    }
+}
+
+static bool WriteFileAtomically(const std::filesystem::path& path, const std::string& contents) {
+    std::lock_guard<std::mutex> lock(sPendingMutex);
+    sPendingWrites[path] = contents;
+    sPendingLast = std::chrono::steady_clock::now();
+    if (!sPendingThread) {
+        sPendingThread = true;
+        std::thread(PendingThread).detach();
+    }
+    sPendingCv.notify_all();
+    return true;
+}
+#define FLUSH_PENDING_WRITES() SaveManager_FlushPendingWrites()
+#else
+static bool WriteFileAtomically(const std::filesystem::path& path, const std::string& contents) {
+    return WriteFileAtomicallyNow(path, contents);
+}
+#define FLUSH_PENDING_WRITES() ((void)0)
+#endif
+
 static void SaveGlobalData() {
     ordered_json j = ordered_json::object();
 
@@ -866,6 +930,7 @@ static void SaveGlobalData() {
 }
 
 void SaveManager_MoveInvalidSaveFile(const std::filesystem::path& fileName, const std::string& message) {
+    FLUSH_PENDING_WRITES();
     const std::filesystem::path filePath = savesFolderPath / fileName;
     const std::filesystem::path backupFilePath =
         savesFolderPath / (fileName.stem().string() + "_invalid_" + std::to_string(std::time(nullptr)) + ".json");
@@ -895,6 +960,7 @@ void SaveManager_Init() {
 
     REGISTER_LISTENER(OnSaveFileLoad, EVENT_PRIORITY_NORMAL, [](IEvent* event) {
         OnSaveFileLoad* ev = (OnSaveFileLoad*)event;
+        FLUSH_PENDING_WRITES();
         SaveData* loaded = nullptr;
         std::string fileName = createFileName(ev->fileNum);
         try {
@@ -921,6 +987,7 @@ void SaveManager_Init() {
         std::string filePath = SaveManager_GetSavePath(fileName);
 
         if (((SaveData*)ev->saveBuffer)->magic == 0) {
+            FLUSH_PENDING_WRITES();
             std::error_code ec;
             fs::remove(filePath, ec);
             if (ec) {
@@ -942,6 +1009,7 @@ void SaveManager_Init() {
 
     REGISTER_LISTENER(OnGameErase, EVENT_PRIORITY_NORMAL, [](IEvent* event) {
         OnGameErase* ev = (OnGameErase*)event;
+        FLUSH_PENDING_WRITES();
         std::string fileName = createFileName(ev->gameNum);
         std::error_code ec;
         if (fs::remove(SaveManager_GetSavePath(fileName), ec)) {

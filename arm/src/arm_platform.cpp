@@ -165,7 +165,9 @@ unsigned long long ArmNowMs(void) {
 
 extern "C" void ArmPerfRestore(void);
 extern "C" void LusArm_FlushSave(void);
+extern "C" void SaveManager_FlushPendingWrites(void);
 void ArmExitNow(void) {
+    SaveManager_FlushPendingWrites();
     LusArm_FlushSave(); /* (a save still waiting for its write) */
     ArmPerfRestore();
     ArmLog("exit\n");
