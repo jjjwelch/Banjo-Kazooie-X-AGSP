@@ -11,6 +11,9 @@
 #include "port/Enhancements/Events/Hooks/Events.h"
 #include "port/ShipInit.hpp"
 
+#ifdef LUS_ARM
+extern "C" int ArmCfgInt(const char* key, int def);
+#endif
 namespace {
 using namespace PortCamera;
 
@@ -147,8 +150,12 @@ void UpdateOrbit() {
 
     float yawSens = CVarGetFloat(CVAR_FREELOOK_YAW_SENS, 1.0f);
     float pitchSens = CVarGetFloat(CVAR_FREELOOK_PITCH_SENS, 1.0f);
+#ifdef LUS_ARM
+    static const bool invertX = ArmCfgInt("freelook_invert_x", 0) != 0, invertY = ArmCfgInt("freelook_invert_y", 0) != 0; // bk.ini
+#else
     bool invertX = CVarGetInteger(CVAR_FREELOOK_INVERT_X, 0) != 0;
     bool invertY = CVarGetInteger(CVAR_FREELOOK_INVERT_Y, 0) != 0;
+#endif
 
     D_8037DB70 = mlNormalizeAngle(D_8037DB70 + (invertX ? -stick[0] : stick[0]) * kYawSpeed * yawSens * dt);
     sPitch = clampf(sPitch + (invertY ? stick[1] : -stick[1]) * kPitchSpeed * pitchSens * dt, kMinPitch, kMaxPitch);
