@@ -11,7 +11,7 @@ objs = []
 libdir = os.path.join(OUT, "lib")
 allobj = [l for l in open(os.path.join(OUT, "link", "objs.txt")).read().split("\n") if l]
 for o in allobj + [os.path.join(OUT, "link", "gl_shim.o")]:
-    if re.search(r"gfx_arm_window\.obj$|gl_shim\.o$", o):
+    if re.search(r"(gfx_arm_window|arm_pad)\.obj$|gl_shim\.o$", o):
         n = os.path.join(W, os.path.basename(o)); subprocess.check_call(["arm-linux-gnueabihf-objcopy"] + sum([["--redefine-sym", "SDL_%s=TS_%s" % (x, x)] for x in names], []) + [o, n]); o = n
     objs.append(o)
 cmd = ZIG + ["c++"] + T + ["-o", sys.argv[1]] + objs + [os.path.join(W, "testsdl.o"), "-Wl,--start-group"] + sorted(glob.glob(os.path.join(libdir, "*.a"))) + ["-Wl,--end-group", os.path.join(SDL, "libSDL2.a"), "-L" + os.path.join(OUT, "link"),

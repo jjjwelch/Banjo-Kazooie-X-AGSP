@@ -731,7 +731,17 @@ bool game_update(void) {
             break;
         case GAME_MODE_3_NORMAL:                                     /* switch 2 */
             sGameState.unk10 += time_getDelta();
+#ifdef LUS_ARM
+            /* Select (tapped): the camera menu, where Start would pause */
+            extern volatile int gArmSelTap;
+            extern void gcpausemenu_openCamera(void);
+            static int selSeen;
+            const int sel = gArmSelTap != selSeen;
+            selSeen = gArmSelTap;
+            if( (sel || controller_getStartButtonSafe(0) == 1)
+#else
             if( (controller_getStartButtonSafe(0) == 1)
+#endif
                 && func_8028F070()
                 && (func_8028EC04() == 0)
                 && !gctransition_8030BDC0()
@@ -744,6 +754,9 @@ bool game_update(void) {
                 && levelSpecificFlags_validateCRC1()
                 && volatileflag_stub2()
             ) {
+#ifdef LUS_ARM
+                if (sel) gcpausemenu_openCamera();
+#endif
                 game_setMode(GAME_MODE_4_PAUSED, 0U);
             } else if ((controller_getStartButton(0) == 1) && (sGameState.unk0 != 0)) {
                 game_setMode(GAME_MODE_1_UNKNOWN, 0U);

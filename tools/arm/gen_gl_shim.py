@@ -19,6 +19,6 @@ o += ['};', '#define NNAMES (sizeof(sNames) / sizeof(sNames[0]))', 'static void 
       '    sFn[i] = f;', '    return f;', '}', '']
 asm = ['__asm__(".arm\\n.text\\n"']
 for i, n in enumerate(names):
-    asm.append('    ".global %s\\n.type %s,%%function\\n%s:\\n push {r0-r3,r4,lr}\\n mov r0,#%d\\n bl agsp_gl_resolve\\n mov r12,r0\\n pop {r0-r3,r4,lr}\\n bx r12\\n"' % (n, n, n, i))
+    asm.append('    ".global %s\\n.type %s,%%function\\n%s:\\n push {r0-r3,r4,lr}\\n vpush {d0-d7}\\n mov r0,#%d\\n bl agsp_gl_resolve\\n mov r12,r0\\n vpop {d0-d7}\\n pop {r0-r3,r4,lr}\\n bx r12\\n"' % (n, n, n, i))
 asm.append(');')
 print("\n".join(o + asm))

@@ -27,7 +27,11 @@ constexpr float kYawSpeed = 160.0f;
 constexpr float kPitchSpeed = 100.0f;
 
 constexpr float kMinPitch = -85.0f;
+#ifdef LUS_ARM
+constexpr float kMaxPitch = 12.0f; // (further down it went under piers and into the ground)
+#else
 constexpr float kMaxPitch = 40.0f;
+#endif
 
 constexpr float kAimHeightRate = 8.0f;
 constexpr float kDefaultSmooth = 40.0f;
@@ -178,7 +182,13 @@ void UpdateOrbit() {
 
 } // namespace
 
+#ifdef LUS_ARM
+extern "C" volatile int gArmFreeCam; // the camera menu's choice (Select), kept in bk.ini
+#endif
 extern "C" int port_freeLook_isEnabled(void) {
+#ifdef LUS_ARM
+    return gArmFreeCam;
+#endif
     return CVarGetInteger(CVAR_FREELOOK_ENABLED, 0) != 0;
 }
 

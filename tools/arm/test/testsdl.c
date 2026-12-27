@@ -32,7 +32,39 @@ SDL_GLContext TS_GL_CreateContext(SDL_Window* w) {
 void TS_GL_DeleteContext(SDL_GLContext x) {} void TS_DestroyWindow(SDL_Window* w) {}
 void TS_GL_GetDrawableSize(SDL_Window* w, int* a, int* b) { *a = W; *b = H; }
 int TS_GL_SetSwapInterval(int i) { return 0; } int TS_GL_GetSwapInterval(void) { return 1; } int TS_ShowCursor(int i) { return 0; }
-int TS_PollEvent(SDL_Event* e) { SDL_JoystickUpdate(); return 0; }
+/* BK_VPAD=file: a made-up pad, for what BK_SCRIPT goes past (buttons.txt, Select): lines "from to buttons(hex) leftx lefty rightx righty",
+ * in game ticks, sticks -100..100 (Y down). BK_VPADID: pad (the default; buttons are 1 << SDL_CONTROLLER_BUTTON_x), ps4 or console (1 << the
+ * number in buttons.txt's j0..; the console's left stick is its hat) */
+extern volatile int gArmTestTick;
+static struct { int a, b; unsigned m; int x[4]; } vl[128]; static int vn = -1, vkind; static unsigned vm; static int vx[4];
+static int vpad(void) {
+    if (vn < 0) { const char *p = getenv("BK_VPAD"), *k = getenv("BK_VPADID"); FILE* f = p ? fopen(p, "r") : 0; vn = 0; vkind = !k ? 0 : *k == 'p' && k[1] == 's' ? 1 : *k == 'c' ? 2 : 0;
+        while (f && vn < 128 && fscanf(f, "%d %d %x %d %d %d %d", &vl[vn].a, &vl[vn].b, &vl[vn].m, &vl[vn].x[0], &vl[vn].x[1], &vl[vn].x[2], &vl[vn].x[3]) == 7) vn++;
+        if (f) fclose(f); }
+    vm = 0; memset(vx, 0, sizeof vx);
+    for (int i = 0; i < vn; i++) if (gArmTestTick >= vl[i].a && gArmTestTick < vl[i].b) { vm |= vl[i].m; for (int k = 0; k < 4; k++) if (vl[i].x[k]) vx[k] = vl[i].x[k]; }
+    return vn; }
+Uint32 TS_WasInit(Uint32 f) { return f; }
+int TS_NumJoysticks(void) { return vpad() > 0; }
+const char* TS_JoystickNameForIndex(int i) { vpad(); return vkind == 2 ? "ShanWan test" : "test pad"; }
+Uint16 TS_JoystickGetDeviceVendor(int i) { vpad(); return vkind == 1 ? 0x054c : vkind == 2 ? 0x20bc : 1; }
+Uint16 TS_JoystickGetDeviceProduct(int i) { return 1; }
+SDL_bool TS_IsGameController(int i) { return SDL_TRUE; }
+SDL_GameController* TS_GameControllerOpen(int i) { return (SDL_GameController*)1; }
+void TS_GameControllerClose(SDL_GameController* g) {} void TS_JoystickClose(SDL_Joystick* g) {}
+SDL_Joystick* TS_GameControllerGetJoystick(SDL_GameController* g) { return (SDL_Joystick*)1; }
+SDL_Joystick* TS_JoystickOpen(int i) { return (SDL_Joystick*)1; }
+SDL_JoystickID TS_JoystickInstanceID(SDL_Joystick* j) { return 0; }
+int TS_JoystickNumButtons(SDL_Joystick* j) { return 32; } int TS_JoystickNumHats(SDL_Joystick* j) { return 1; } int TS_JoystickNumAxes(SDL_Joystick* j) { return 6; }
+Uint8 TS_JoystickGetButton(SDL_Joystick* j, int b) { vpad(); return vm >> b & 1; }
+Uint8 TS_JoystickGetHat(SDL_Joystick* j, int h) { vpad(); return (vx[0] > 50 ? SDL_HAT_RIGHT : vx[0] < -50 ? SDL_HAT_LEFT : 0) | (vx[1] > 50 ? SDL_HAT_DOWN : vx[1] < -50 ? SDL_HAT_UP : 0); }
+Sint16 TS_GameControllerGetAxis(SDL_GameController* g, SDL_GameControllerAxis a) { vpad(); return a < 4 ? vx[a] * 327 : a == 4 && (vm >> 31) ? 32767 : 0; }
+Sint16 TS_JoystickGetAxis(SDL_Joystick* j, int a) { vpad(); return a < 4 ? vx[a] * 327 : a == 4 && (vm >> 31) ? 32767 : 0; }
+Uint8 TS_GameControllerGetButton(SDL_GameController* g, SDL_GameControllerButton b) { vpad(); return vm >> b & 1; }
+extern int gTestSwaps;
+/* BK_QUIT=n: the window is closed after n swaps, as holding Home does */
+int TS_PollEvent(SDL_Event* e) { static int q = -1; if (q < 0) { const char* p = getenv("BK_QUIT"); q = p ? atoi(p) : 0; } if (q && gTestSwaps >= q) { q = 0; e->type = SDL_QUIT; return 1; } return 0; }
+SDL_bool TS_GetWindowWMInfo(SDL_Window* w, void* i) { return SDL_FALSE; } SDL_GLContext TS_GL_GetCurrentContext(void) { return (SDL_GLContext)1; }
 int TS_GetDisplayMode(int a, int b, SDL_DisplayMode* m) { return -1; }
 /* frames that are not saved are not drawn (the draw calls return at once), unless BK_DRAWALL=1 */
 static int every, from, to = 1 << 30, init, last; static const char* dir;

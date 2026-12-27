@@ -163,16 +163,52 @@ unsigned long long ArmNowMs(void) {
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+/* the camera menu's choice: bk.ini freelook=, written by a thread of its own (the flash card is slow), whole or not at all */
+extern "C" { volatile int gArmFreeCam; }
+static void *save_free_cam(void *arg) {
+    FILE *in = fopen("bk.ini", "r"), *out = fopen("bk.ini.new", "w");
+    char line[512];
+    int done = 0;
+    size_t n = 1;
+    (void)arg;
+    if (!out) { if (in) fclose(in); return NULL; }
+    while (in && fgets(line, sizeof(line), in)) {
+        n = strlen(line);
+        if (!strncmp(line, "freelook=", 9)) {
+            if (!done) fprintf(out, "freelook=%d\n", gArmFreeCam);
+            done = 1;
+        } else fputs(line, out);
+    }
+    if (!done) fprintf(out, "%s# freelook: the camera (Select in the game changes it): 1 = free, 0 = the original\nfreelook=%d\n", n && in && line[n - 1] != '\n' ? "\n" : "", gArmFreeCam);
+    if (in) fclose(in);
+    n = ferror(out) == 0;
+    if (fflush(out) != 0 || fsync(fileno(out)) != 0) n = 0;
+    if (fclose(out) != 0) n = 0;
+    if (n) rename("bk.ini.new", "bk.ini"); else remove("bk.ini.new");
+    return NULL;
+}
+extern "C" void ArmSetFreeCam(int on) {
+    pthread_t th;
+    if (gArmFreeCam == on) return;
+    gArmFreeCam = on;
+    ArmLog("camera: %s\n", on ? "free" : "original");
+    if (pthread_create(&th, NULL, save_free_cam, NULL) == 0) pthread_detach(th);
+}
+
+extern "C" void ArmWindowQuit(void);
 extern "C" void ArmPerfRestore(void);
 extern "C" void LusArm_FlushSave(void);
 extern "C" void SaveManager_FlushPendingWrites(void);
 void ArmExitNow(void) {
+    static int quitting;
+    if (__atomic_exchange_n(&quitting, 1, __ATOMIC_ACQ_REL)) for (;;) pause(); /* another thread is at it */
+    ArmWindowQuit(); /* the picture first */
     SaveManager_FlushPendingWrites();
     LusArm_FlushSave(); /* (a save still waiting for its write) */
     ArmPerfRestore();
     ArmLog("exit\n");
     log_flush(1);
-    _exit(0);       /* SDL's DRM state is restored by the kernel when the process goes */
+    _exit(0);
 }
 
 /* ---- Home: every input node with KEY_HOME (the console's button) or a pad's BTN_MODE is read directly */

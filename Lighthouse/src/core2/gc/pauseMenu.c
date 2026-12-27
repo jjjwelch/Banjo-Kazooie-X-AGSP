@@ -221,8 +221,109 @@ void gcpausemenu_zoomboxes_free(void) {
     }
 }
 
+#ifdef LUS_ARM
+/* The camera menu (Select): the pause menu's own look and freeze (GAME_MODE_4_PAUSED), with the two cameras in its boxes.
+ * gcpausemenu_openCamera() says that the next pause is this one; it is over when the menu is freed. */
+extern volatile int gArmFreeCam, gArmSelTap; /* arm_pad.cpp, arm_platform.cpp */
+void ArmSetFreeCam(int on);
+void print_bold_overlapping(s32, s32, f32, u8 *);
+static struct1As sCamBox[3] = {
+    {0.0f, 0.0f, "FREE CAMERA",     55, ZOOMBOX_SPRITE_4_BANJO_PAUSE, 0},
+    {0.1f, 0.0f, "STOCK CAMERA",    90, ZOOMBOX_SPRITE_D_KAZOOIE, 0},
+    {0.2f, 0.0f, "RETURN TO GAME", 125, ZOOMBOX_SPRITE_7_TOOTY_PAUSE, 0},
+};
+static int sCam, sCamPhase, sCamTap;
+void gcpausemenu_zoombox_callback(s32, s32);
+
+void gcpausemenu_openCamera(void) { sCam = 1; }
+
+static void camMenu_callback(s32 portrait_id, s32 zoombox_state) {
+    s32 i;
+    if (zoombox_state == 6 && sCamPhase == 2) D_80383010.zoombox_opening_count++;
+    if (zoombox_state != 2 || sCamPhase == 2) return;
+    for (i = 0; i < 3; i++) /* open: only the one that is selected stays bright */
+        if (sCamBox[i].portrait == portrait_id && i != D_80383010.selection && D_80383010.zoombox[i] != NULL) gczoombox_highlight(D_80383010.zoombox[i], 0);
+}
+
+static void camMenu_init(void) {
+    s32 i;
+    for (i = 0; i < 3; i++) {
+        D_80383010.zoombox[i] = gczoombox_new(sCamBox[i].y, sCamBox[i].portrait, 2, 0, camMenu_callback);
+        gczoombox_func_803184C8(D_80383010.zoombox[i], 60.0f, 5, 2, 0.3f, 0, 0);
+        func_80318640(D_80383010.zoombox[i], 0x1C, 0.75f, 0.9f, 0);
+        func_80318760(D_80383010.zoombox[i], 8000);
+        gczoombox_highlight(D_80383010.zoombox[i], 1);
+        sCamBox[i].unkF = 0;
+    }
+    D_80383010.zoombox[3] = NULL;
+    D_80383010.selection = gArmFreeCam ? 0 : 1; /* the camera in use */
+    D_80383010.unkC = 0.0f;
+    D_80383010.unk7 = 0;
+    D_80383010.zoombox_opening_count = 0;
+    D_80383010.exit_pause = false;
+    D_80383010.state = PAUSE_STATE_2_MENU;
+    sCamPhase = 0;
+    sCamTap = gArmSelTap;
+}
+
+static s32 camMenu_update(void) {
+    s32 face_button[6];
+    f32 joystick[2];
+    s32 i, open = 0, move, tap = sCamTap != gArmSelTap;
+
+    sCamTap = gArmSelTap;
+    controller_copyFaceButtons(0, face_button);
+    controller_copyJoystick(0, joystick);
+    for (i = 0; i < 3; i++) gczoombox_update(D_80383010.zoombox[i]);
+    D_80383010.unkC += time_getDelta();
+    if (sCamPhase < 2) print_bold_overlapping(0xC8, 62, -1.05f, (u8 *)"CAMERA");
+
+    if (sCamPhase == 0) { /* opening */
+        for (i = 0; i < 3; i++) {
+            if (!sCamBox[i].unkF && sCamBox[i].delay <= D_80383010.unkC && func_803183A4(D_80383010.zoombox[i], sCamBox[i].str)) {
+                sCamBox[i].unkF = 1;
+                gczoombox_open(D_80383010.zoombox[i]);
+                gczoombox_maximize(D_80383010.zoombox[i]);
+            }
+            open += sCamBox[i].unkF != 0;
+        }
+        if (open == 3 && D_80383010.unkC > 0.6f) sCamPhase = 1;
+    }
+    if (sCamPhase < 2) {
+        s32 chosen = sCamPhase == 1 && face_button[FACE_BUTTON(BUTTON_A)] == 1;
+        if (chosen && D_80383010.selection < 2) ArmSetFreeCam(D_80383010.selection == 0);
+        if (chosen || tap || controller_getStartButton(0) == 1 || (sCamPhase == 1 && face_button[FACE_BUTTON(BUTTON_B)] == 1)) {
+            sCamPhase = 2;
+            D_80383010.unkC = 0.0f;
+            D_80383010.zoombox_opening_count = 0;
+            for (i = 0; i < 3; i++) func_80318964(D_80383010.zoombox[i]);
+        }
+        else if (sCamPhase == 1) {
+            if (D_80383010.unk7 > 0) D_80383010.unk7--;
+            else {
+                move = joystick[JOYSTICK_Y] > 0.75f ? -1 : joystick[JOYSTICK_Y] < -0.75f ? 1 : 0;
+                if (move != 0 && D_80383010.selection + move >= 0 && D_80383010.selection + move < 3) {
+                    gczoombox_highlight(D_80383010.zoombox[D_80383010.selection], 0);
+                    D_80383010.selection += move;
+                    gczoombox_highlight(D_80383010.zoombox[D_80383010.selection], 1);
+                    gczoombox_func_803160A8(D_80383010.zoombox[D_80383010.selection]);
+                    D_80383010.unk7 = 6;
+                }
+            }
+        }
+    }
+    else if ((D_80383010.zoombox_opening_count >= 3 && D_80383010.unkC > 0.2f) || D_80383010.unkC > 1.5f) {
+        D_80383010.exit_pause = true;
+    }
+    return D_80383010.exit_pause;
+}
+#endif
+
 void gcpausemenu_free(void) {
     s32 i;
+#ifdef LUS_ARM
+    sCam = 0;
+#endif
     for (i = 0; i < 2; i++) {
         assetcache_release(D_80383010.joystick_sprite);
         D_80383010.joystick_sprite = NULL;
@@ -780,6 +881,9 @@ void gcpausemenu_init(void) {
     CALL_EVENT(OnPauseSnsItems, &D_80383010.sns_items); // [port]
     D_80383010.return_to_lair_disabled = gcpausemenu_initReturnToLair();
     gcdialog_incrementYPositionModifier();
+#ifdef LUS_ARM
+    if (sCam) camMenu_init(); else
+#endif
     gcpausemenu_zoomboxes_initMainMenu();
     D_80383010.joystick_sprite = assetcache_get(0x7EB);
     D_80383010.joystick_frame_count = sprite_getFrameCount(D_80383010.joystick_sprite);
@@ -792,6 +896,9 @@ void gcpausemenu_init(void) {
     D_80383010.page_cnt = gcpausemenu_initLargestPageIndex();
     D_80383010.sns_alpha = D_80383010.sns_visible = D_80383010.unk70_31 = D_80383010.unk70_30 = 0;
     baMotor_forceStop();
+#ifdef LUS_ARM
+    if (sCam) return;
+#endif
     gcPauseMenu_setState(PAUSE_STATE_0_MENU_INIT);
 }
 
@@ -965,6 +1072,9 @@ s32 gcPauseMenu_update(void) {
     if (getGameMode() != GAME_MODE_4_PAUSED) {
         return 0;
     }
+#ifdef LUS_ARM
+    if (sCam) return camMenu_update();
+#endif
 
     controller_copyFaceButtons(0, face_button);
     controller_copyJoystick(0, joystick);
@@ -1433,6 +1543,12 @@ void gcpausemenu_draw(Gfx **gfx, Mtx **mtx, Vtx **vtx) {
         func_80315110(gfx, mtx, vtx);
     }
 
+#ifdef LUS_ARM
+    if (sCam) {
+        for (i = 0; i < 3; i++) gczoombox_draw(D_80383010.zoombox[i], gfx, mtx, vtx);
+        return;
+    }
+#endif
 //  for (i = 0; i < 4; i++) {
     if (EventSystem_Should(VB_PAUSEMENU_DRAW_ZOOMBOXES, true, gfx, mtx, vtx, D_80383010.zoombox, D_80383010.menu, D_80383010.selection)) for (i = 0; i < 4; i++) {
         gczoombox_draw(D_80383010.zoombox[i], gfx, mtx, vtx);

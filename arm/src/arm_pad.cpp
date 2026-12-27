@@ -84,6 +84,21 @@ extern "C" { volatile int gArmStartHint; }
 enum { N_A = 0x8000, N_B = 0x4000, N_Z = 0x2000, N_START = 0x1000, N_DU = 0x0800, N_DD = 0x0400, N_DL = 0x0200,
        N_DR = 0x0100, N_L = 0x0020, N_R = 0x0010, N_CU = 0x0008, N_CD = 0x0004, N_CL = 0x0002, N_CR = 0x0001 };
 
+extern "C" {
+extern volatile int gArmFreeCam;
+volatile float gArmCamStick[2]; // the free camera's stick, -1..1, Y up
+volatile int gArmSelTap;        // counts taps of Select: the camera menu
+int getGameMode(void);
+int bs_getState(void);
+int LusArm_OnJigsawPodium(void);
+}
+// the free camera has the right stick, but where the game needs C buttons: crouched (eggs, Wonderwing, Talon Trot), a jigsaw picture
+static int CamStick() {
+    if (!gArmFreeCam || getGameMode() != 3) return 0;
+    const int st = bs_getState();
+    return st != 7 && st != 9 && st != 0xA && !LusArm_OnJigsawPodium();
+}
+
 extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
     static unsigned long long lastCheck;
     unsigned long long now = ArmNowMs();
@@ -93,17 +108,51 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
     }
     unsigned act = 0;
     int bx = 0, by = 0;
+    float cx = 0, cy = 0;
+    int sel = 0, selWith = 0;
+    sCamStick = CamStick();
     for (int k = 0; k < sSrcN; k++) {
+        unsigned mine = 0;
         const Src* s = &sSrc[k];
         const Map* m = &sMap[s->kind];
         log_presses((Src*)s);
         for (int a = 0; a < NACT; a++) {
-            if (list_down(s, &m->act[a])) act |= sActs[a].mask;
+            if (list_down(s, &m->act[a])) mine |= sActs[a].mask;
         }
         int x, y;
         src_stick(s, m->stick, &x, &y);
+        // the console's own pad has no list for Select by itself (Select + stick is its C buttons)
+        const bool selDown = (mine & PM_SEL) || (s->kind == K_CONSOLE && m->act[NACT - 1].n == 0 && tok_down(s, "j7"));
+        const unsigned dirs = PM_DU | PM_DD | PM_DL | PM_DR;
+        if (selDown) {
+            sel = 1;
+            if ((mine & ~PM_SEL) || abs(x) > 12000 || abs(y) > 12000) selWith = 1;
+            if (sCamStick && (mine & dirs)) { // Select + the D-pad (or the console's stick) swings it too
+                cx = (mine & PM_DR) ? 1.0f : (mine & PM_DL) ? -1.0f : 0.0f;
+                cy = (mine & PM_DU) ? 1.0f : (mine & PM_DD) ? -1.0f : 0.0f;
+                mine &= ~dirs;
+                if (s->kind == K_CONSOLE) { mine &= ~(PM_CU | PM_CD | PM_CL | PM_CR); x = y = 0; }
+            }
+        }
+        if (sCamStick && s->kind != K_CONSOLE) {
+            int rx, ry;
+            stick_xy(s, m->stick != ST_RIGHT, &rx, &ry);
+            const float fx = rx / 32767.0f, fy = -ry / 32767.0f;
+            if (fx * fx + fy * fy > cx * cx + cy * cy) { cx = fx; cy = fy; }
+        }
+        act |= mine;
         if (abs(x) > abs(bx)) bx = x;
         if (abs(y) > abs(by)) by = y;
+    }
+    gArmCamStick[0] = cx;
+    gArmCamStick[1] = cy;
+    {   // Select pressed and let go with nothing else: the camera menu
+        static int was, with;
+        static unsigned long long since;
+        if (sel && !was) { since = now; with = 0; }
+        if (sel) { with |= selWith; gArmStartHint = 45; } // (the picture behind the menu, as for Start)
+        if (!sel && was && !with && now - since < 1000) { gArmSelTap = gArmSelTap + 1; ArmLog("pad: Select tapped\n"); }
+        was = sel;
     }
     unsigned b = 0;
     if (act & PM_A) b |= N_A;
@@ -135,7 +184,11 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
         const int tick = gArmTestTick;
         for (int i = 0; i < lines; i++)
             if (tick >= line[i].a && tick < line[i].b) {
-                *buttons = (uint16_t)line[i].btn;
+                static int tapped = -1; // 0x40: a tap of Select; 0x80: the stick is the free camera's
+                if ((line[i].btn & 0x40) && tapped != i) { tapped = i; gArmSelTap = gArmSelTap + 1; }
+                const bool cam = (line[i].btn & 0x80) != 0;
+                if (cam) { gArmCamStick[0] = line[i].x / 80.0f; gArmCamStick[1] = line[i].y / 80.0f; *buttons = (uint16_t)(line[i].btn & ~0xC0u); *sx = *sy = 0; return; }
+                *buttons = (uint16_t)(line[i].btn & ~0xC0u);
                 *sx = (int8_t)line[i].x;
                 *sy = (int8_t)line[i].y;
                 return;

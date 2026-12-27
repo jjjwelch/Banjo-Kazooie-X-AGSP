@@ -3,12 +3,26 @@
 #include "gfx_arm_window.h"
 
 #include <SDL2/SDL.h>
+#ifndef SDL_VIDEO_DRIVER_KMSDRM
+#define SDL_VIDEO_DRIVER_KMSDRM 1 // the console's SDL has it; SDL_syswm.h only shows the part when this is set
+#endif
+#include <SDL2/SDL_syswm.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
 #include <spdlog/spdlog.h>
 #include <time.h>
 #include <GLES2/gl2.h>
 
 #include "arm_platform.h"
 extern "C" void ArmPerfTick(void);
+extern char** environ;
 
 namespace Fast {
 
@@ -21,6 +35,177 @@ static uint64_t NowNs() {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+// ---- the picture while the game starts: the television loses its signal when nothing is shown for a few seconds
+static SDL_Window* sWin;
+static int sWinW, sWinH;
+static void ShowLoading() {
+    static const unsigned char font[7][7] = { // 5x7 letters, one byte a row
+        { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F }, { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E }, { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 },
+        { 0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E }, { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E }, { 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 },
+        { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F },
+    };
+    const int px = sWinH / 90 > 0 ? sWinH / 90 : 1, x0 = (sWinW - (7 * 6 - 1) * px) / 2, y0 = (sWinH + 7 * px) / 2;
+    for (int k = 0; k < 2; k++) { // both buffers, so that whichever is shown is right
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glClearColor(0.75f, 0.75f, 0.75f, 1);
+        for (int n = 0; n < 7; n++)
+            for (int r = 0; r < 7; r++)
+                for (int c = 0; c < 5; c++)
+                    if (font[n][r] >> (4 - c) & 1) {
+                        glScissor(x0 + (n * 6 + c) * px, y0 - (r + 1) * px, px, px);
+                        glClear(GL_COLOR_BUFFER_BIT);
+                    }
+        glDisable(GL_SCISSOR_TEST);
+        SDL_GL_SwapWindow(sWin);
+    }
+    glScissor(0, 0, sWinW, sWinH);
+    glClearColor(0, 0, 0, 1);
+}
+
+// ---- the way out.
+// The process has to be between two pictures when it goes: a page flip or a GPU job that is under way leaves the display driver
+// waiting for it. And when the last user of the frame buffer goes, the kernel switches the display off, so the television loses its
+// signal until RetroArch shows something. So: black, the last flip waited for, and a small helper process (this program again,
+// "--hold-screen") that keeps the frame buffer until another program shows its own, and writes down in exit.log what became of it.
+static int GetCrtc(int fd, unsigned crtc, struct drm_mode_crtc* c) {
+    memset(c, 0, sizeof(*c));
+    c->crtc_id = crtc;
+    return ioctl(fd, DRM_IOCTL_MODE_GETCRTC, c);
+}
+
+static int sExitLog = -1;
+static void ExitLog(uint64_t t0, const char* fmt, ...) {
+    char b[300];
+    int n = snprintf(b, sizeof(b), "%6.2f s: ", (double)(NowNs() - t0) / 1e9);
+    va_list ap;
+    va_start(ap, fmt);
+    n += vsnprintf(b + n, sizeof(b) - n, fmt, ap);
+    va_end(ap);
+    if (n > (int)sizeof(b) - 1) n = sizeof(b) - 1;
+    if (sExitLog >= 0) { ssize_t w = write(sExitLog, b, n); (void)w; }
+}
+
+// the RetroArch processes there are, with their state (R running, S sleeping, D in the kernel, Z gone)
+static void Frontends(char* out, size_t size) {
+    size_t n = 0;
+    out[0] = 0;
+    if (DIR* d = opendir("/proc")) {
+        while (struct dirent* e = readdir(d)) {
+            char p[64], line[256];
+            if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+            snprintf(p, sizeof(p), "/proc/%.12s/stat", e->d_name);
+            if (FILE* f = fopen(p, "r")) {
+                if (fgets(line, sizeof(line), f) && strstr(line, "retroarch")) {
+                    const char* st = strrchr(line, ')');
+                    if (n < size) n += snprintf(out + n, size - n, " %.12s(%c)", e->d_name, st && st[1] ? st[2] : '?');
+                }
+                fclose(f);
+            }
+        }
+        closedir(d);
+    }
+    if (n == 0) snprintf(out, size, " none");
+}
+
+static void HoldScreen() {
+    SDL_SysWMinfo info;
+    struct drm_mode_card_res res;
+    struct drm_mode_crtc c;
+    unsigned crtcs[8], k;
+    if (!ArmCfgInt("holdscreen", 1)) return;
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(sWin, &info) || info.subsystem != SDL_SYSWM_KMSDRM) return;
+    const int fd = info.info.kmsdrm.drm_fd;
+    memset(&res, 0, sizeof(res));
+    res.crtc_id_ptr = (uintptr_t)crtcs;
+    res.count_crtcs = 8;
+    if (fd < 0 || ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) != 0) {
+        ArmLog("exit: no display resources, the screen is not held\n");
+        return;
+    }
+    for (k = 0; k < res.count_crtcs && k < 8; k++)
+        if (GetCrtc(fd, crtcs[k], &c) == 0 && c.fb_id != 0 && c.mode_valid) break;
+    if (k >= res.count_crtcs || k >= 8) {
+        ArmLog("exit: no active display, the screen is not held\n");
+        return;
+    }
+    // RetroArch must be able to take the display while the helper still has it open
+    if (ioctl(fd, DRM_IOCTL_DROP_MASTER, 0) != 0) {
+        ArmLog("exit: the display cannot be handed over, the screen is not held\n");
+        return;
+    }
+    char a[3][16];
+    char* av[6] = { (char*)"bk-hold", (char*)"--hold-screen", a[0], a[1], a[2], nullptr };
+    pid_t pid;
+    snprintf(a[0], sizeof(a[0]), "%d", fd);
+    snprintf(a[1], sizeof(a[1]), "%u", c.crtc_id);
+    snprintf(a[2], sizeof(a[2]), "%u", c.fb_id);
+    fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) & ~FD_CLOEXEC);
+    const int rc = posix_spawn(&pid, "/proc/self/exe", nullptr, nullptr, av, environ);
+    ArmLog("exit: screen held for the next program (crtc %u, buffer %u): %s\n", c.crtc_id, c.fb_id, rc ? strerror(rc) : "ok");
+}
+} // namespace Fast
+
+extern "C" int ArmHoldScreen(int argc, char** argv) {
+    using namespace Fast;
+    if (argc < 5) return 1;
+    const uint64_t t0 = NowNs();
+    const int fd = atoi(argv[2]);
+    const unsigned crtc = (unsigned)strtoul(argv[3], nullptr, 10), fb = (unsigned)strtoul(argv[4], nullptr, 10);
+    char who[200], last[200] = "";
+    for (int i = 0; i < 1024; i++)
+        if (i != fd) close(i);
+    sExitLog = open("exit.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (chdir("/") != 0) return 1;
+    setsid();
+    ExitLog(t0, "holding the screen: crtc %u, buffer %u\n", crtc, fb);
+    for (int i = 0; i < 400; i++) { // 20 s at most
+        struct drm_mode_crtc c;
+        const int r = GetCrtc(fd, crtc, &c);
+        if (r != 0 || c.fb_id != fb) {
+            ExitLog(t0, "%s: buffer %u, mode %s %ux%u\n", r ? "the display can't be asked" : "another program has the screen", c.fb_id,
+                    c.mode_valid ? "on" : "OFF", c.mode.hdisplay, c.mode.vdisplay);
+            break;
+        }
+        if (i % 10 == 0) {
+            Frontends(who, sizeof(who));
+            if (strcmp(who, last) != 0) { ExitLog(t0, "RetroArch:%s\n", who); strcpy(last, who); }
+        }
+        if (i == 399) ExitLog(t0, "nobody took the screen in 20 s; let go\n");
+        usleep(50000);
+    }
+    usleep(200000);
+    // then what the screen does without us
+    for (int i = 0; i < 3; i++) {
+        struct drm_mode_crtc c;
+        usleep(1000000);
+        Frontends(who, sizeof(who));
+        if (GetCrtc(fd, crtc, &c) == 0) ExitLog(t0, "screen: buffer %u, mode %s; RetroArch:%s\n", c.fb_id, c.mode_valid ? "on" : "OFF", who);
+    }
+    return 0;
+}
+
+extern "C" void ArmWindowQuit(void) { // (the thread that draws: everything that quits is called from it)
+    using namespace Fast;
+    if (!sWin || !SDL_GL_GetCurrentContext()) return;
+    glFinish();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    for (int k = 0; k < 3; k++) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        SDL_GL_SwapWindow(sWin);
+    }
+    glFinish();
+    usleep(40000); // the last flip
+    HoldScreen();
+}
+
+namespace Fast {
 void GfxWindowBackendArm::Init(const char* gameName, const char* apiName, bool, uint32_t, uint32_t, int32_t, int32_t) {
     SDL_DisplayMode dm;
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
@@ -85,6 +270,10 @@ void GfxWindowBackendArm::Init(const char* gameName, const char* apiName, bool, 
     }
     ArmLog("video: vsync=%d\n", SDL_GL_GetSwapInterval());
     SDL_ShowCursor(SDL_DISABLE);
+    sWin = w;
+    sWinW = dw;
+    sWinH = dh;
+    ShowLoading();
     mNextFrameNs = NowNs();
 }
 

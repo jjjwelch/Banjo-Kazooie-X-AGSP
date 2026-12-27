@@ -202,10 +202,13 @@ static int tok_down(const Src *s, const char *t) {
     return 0;
 }
 
+static int sCamStick;               /* the camera stick turns the free camera now (arm_pad.cpp) */
+static int s_right_moves(const Src *s) { return sMap[s->kind].stick == ST_RIGHT; }
 static int list_down(const Src *s, const SrcList *l) {
     int i, k;
     for (i = 0; i < l->n; i++) {
         int all = 1;
+        if (sCamStick && l->c[i].n == 1 && !strncmp(l->c[i].tok[0], s_right_moves(s) ? "ls" : "rs", 2) && l->c[i].tok[0][2]) continue;   /* the free camera's stick is no C button */
         for (k = 0; k < l->c[i].n; k++) if (!tok_down(s, l->c[i].tok[k])) { all = 0; break; }
         if (all) return 1;
     }

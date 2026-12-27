@@ -243,7 +243,15 @@ void ControlSchemes_Apply(int scheme) {
 }
 
 // -1 to 1, with Y up.
+#ifdef LUS_ARM
+extern "C" volatile float gArmCamStick[2]; // arm_pad.cpp
+#endif
 void ControlSchemes_GetRightStick(float dst[2]) {
+#ifdef LUS_ARM
+    dst[0] = gArmCamStick[0];
+    dst[1] = gArmCamStick[1];
+    return;
+#endif
     dst[0] = std::clamp(sInputs[0].right_stick_x / 127.0f, -1.0f, 1.0f);
     dst[1] = std::clamp(sInputs[0].right_stick_y / 127.0f, -1.0f, 1.0f);
 }
@@ -251,11 +259,15 @@ void ControlSchemes_GetRightStick(float dst[2]) {
 // Frames of C-Down passthrough left for a jigsaw podium.
 static int32_t sJigsawPodiumTTL = 0;
 
+#ifdef LUS_ARM
+extern "C" int LusArm_OnJigsawPodium(void) { return sJigsawPodiumTTL > 0; } // (its pieces are turned with the C buttons)
+#endif
 static void ShapeControllerInput(OSContPad* pad) {
 #ifdef LUS_ARM
     // the console reads its pad itself (arm_pad.cpp, buttons.txt): this reshaping assumes the C buttons come from
     // the right stick of the control deck and clears the ones that do not
     (void)pad;
+    if (sJigsawPodiumTTL > 0) sJigsawPodiumTTL--;
     return;
 #endif
     // Demo modes feed their own recorded pad; don't reshape live input over it.

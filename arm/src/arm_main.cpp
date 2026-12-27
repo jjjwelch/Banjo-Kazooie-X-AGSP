@@ -148,14 +148,16 @@ static void* WarmArchives(void*) {
 
 extern "C" void ArmPerfStart(void);
 extern "C" void ArmPerfRestore(void);
+extern "C" volatile int gArmFreeCam;
+extern "C" int ArmHoldScreen(int argc, char** argv);
 int main(int argc, char** argv) {
+    if (argc > 1 && strcmp(argv[1], "--hold-screen") == 0) return ArmHoldScreen(argc, argv);
     ArmLogOpen();
+    gArmFreeCam = ArmCfgInt("freelook", 0) != 0;
     ArmPerfStart();
     std::set_terminate(Terminate);
     static char arg0[] = "Banjo-Kazooie";
     static char* av[] = { arg0, nullptr };
-    (void)argc;
-    (void)argv;
     // Lighthouse keeps its files (config, saves, bk.o2r) in SHIP_HOME, else the working directory: the game's folder
     if (!getenv("SHIP_HOME")) {
         char cwd[1024];
