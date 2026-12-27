@@ -13,6 +13,7 @@ libs = args[args.index("--libs") + 1:] if "--libs" in args else []
 ZIG = [sys.executable, "-m", "ziglang"]
 TARGET = ["-target", "arm-linux-gnueabihf.2.29", "-mcpu=cortex_a7", "-mfloat-abi=hard", "-mfpu=neon-vfpv4"]
 work = os.path.join(os.path.dirname(out), "link"); os.makedirs(work, exist_ok=True)
+open(os.path.join(work, "objs.txt"), "w").write("\n".join(objs))     # (for test/link_test.py)
 
 def link(extra, stubnames, gc=True):
     with open(os.path.join(work, "stub.c"), "w") as f:

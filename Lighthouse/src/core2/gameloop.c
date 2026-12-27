@@ -595,10 +595,34 @@ void func_802E4384(void){
 // initialize before presenting.
 static s32 sSkipDrawFrames = 0;
 
+#ifdef LUS_ARM
+/* for tests (tools/arm/test): BK_WARP="tick:map:exit,tick:map:exit,..." (map in hex) goes there at that tick */
+#include <stdlib.h>
+static void armTestWarp(void) {
+    static const char* w = NULL;
+    static int init, tick;
+    if (!init) { init = 1; w = getenv("BK_WARP"); }
+    if (w == NULL) return;
+    tick++;
+    const char* p = w;
+    while (p && *p) {
+        char* e;
+        long t = strtol(p, &e, 10), m = 0, x = 0;
+        if (*e == ':') m = strtol(e + 1, &e, 16);
+        if (*e == ':') x = strtol(e + 1, &e, 10);
+        if (t == tick) transitionToMap((enum map_e)m, (s32)x, 0);
+        p = *e == ',' ? e + 1 : NULL;
+    }
+}
+#endif
+
 bool game_update(void) {
     s32 sp1C;
     u8 temp_v0;
 
+#ifdef LUS_ARM
+    armTestWarp();
+#endif
     viewport_debug();
     rand_shuffle();
     if (!gctransition_8030BDC0()) {

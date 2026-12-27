@@ -119,6 +119,27 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
     if (act & PM_DD) b |= N_DD;
     if (act & PM_DL) b |= N_DL;
     if (act & PM_DR) b |= N_DR;
+    static const char* script = getenv("BK_SCRIPT");
+    if (script) {   // for tests (tools/arm/test): lines "from to buttons(hex) stickx sticky", in pad reads
+        struct Line { int a, b; unsigned btn; int x, y; };
+        static Line line[256];
+        static int lines = -1, tick;
+        if (lines < 0) {
+            lines = 0;
+            if (FILE* f = fopen(script, "r")) {
+                while (lines < 256 && fscanf(f, "%d %d %x %d %d", &line[lines].a, &line[lines].b, &line[lines].btn, &line[lines].x, &line[lines].y) == 5) lines++;
+                fclose(f);
+            }
+        }
+        tick++;
+        for (int i = 0; i < lines; i++)
+            if (tick >= line[i].a && tick < line[i].b) {
+                *buttons = (uint16_t)line[i].btn;
+                *sx = (int8_t)line[i].x;
+                *sy = (int8_t)line[i].y;
+                return;
+            }
+    }
     {   // what the game is given (log=1): the N64 buttons held, whenever they change
         static unsigned last;
         if (b != last) {
