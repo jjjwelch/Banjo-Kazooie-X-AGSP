@@ -402,7 +402,11 @@ void GfxRenderingAPIGles2::ShaderGetInfo(ShaderProgram* prg, uint8_t* numInputs,
 void GfxRenderingAPIGles2::ClearShaderCache() {
     NativeSubmit();
     for (auto& [key, prg] : mPool)
-        for (int i = 0; i < prg.numNative; i++) { glDeleteProgram(prg.native[i].prg->program); delete prg.native[i].prg; }
+        for (int i = 0; i < prg.numNative; i++) {
+            NativeProgram* n = prg.native[i].prg;
+            for (int j = i + 1; j < prg.numNative; j++) if (prg.native[j].prg == n) n = nullptr;
+            if (n) { glDeleteProgram(n->program); delete n; }
+        }
     DisableAllAttribs();
     for (auto& [key, prg] : mPool) glDeleteProgram(prg.program);
     mPool.clear();
@@ -1356,15 +1360,29 @@ void NativeRoom() {
     NativeSetState(s);
 }
 
-NativeProgram* NativeProgramFor(ShaderProgram* prg, unsigned kinds) {
+NativeProgram* NativeProgramFor(ShaderProgram* prg, unsigned& kinds) {
     if (!prg->nativeOk) return nullptr;
     for (int i = 0; i < prg->numNative; i++)
-        if (prg->native[i].kinds == kinds) return prg->native[i].prg;
-    if (prg->numNative >= 12) return nullptr;
-    NativeProgram* n = sNatApi->BuildNative(prg, kinds);
-    prg->native[prg->numNative].kinds = kinds;
-    prg->native[prg->numNative++].prg = n;
-    return n;
+        if (prg->native[i].kinds == kinds) { kinds = prg->native[i].prg->kinds; return prg->native[i].prg; }
+    if (prg->numNative >= 24) return nullptr;
+    auto add = [prg](unsigned k, NativeProgram* n) {
+        prg->native[prg->numNative].kinds = k;
+        prg->native[prg->numNative++].prg = n;
+        return n;
+    };
+    if (gArmShaderWarm) return add(kinds, sNatApi->BuildNative(prg, kinds));
+    // met in the middle of play: saved, so the next start builds it up front
+    auto it = sPrgIds.find(prg);
+    if (it != sPrgIds.end())
+        if (FILE* sf = fopen("nshaders.txt", "a")) { fprintf(sf, "%016llx %016llx %x\n", it->second.first, it->second.second, kinds); fclose(sf); }
+    unsigned any = kinds; // 0 and 1 as constants
+    for (int f = 0; f < 16; f += 2) if ((kinds >> f & 3) >= NK_ZERO) any &= ~(3u << f);
+    const unsigned asked = kinds;
+    kinds = any;
+    for (int i = 0; i < prg->numNative; i++)
+        if (prg->native[i].kinds == any) return add(asked, prg->native[i].prg);
+    NativeProgram* n = add(any, sNatApi->BuildNative(prg, any));
+    return asked == any || prg->numNative >= 24 ? n : add(asked, n);
 }
 
 // The native path's pixel shader, written out from the combiner's own formula, (a - b) * c + d a cycle, with what is known to be 0 or 1 folded
@@ -1511,6 +1529,7 @@ NativeProgram* GfxRenderingAPIGles2::BuildNative(ShaderProgram* sp, unsigned kin
     glDeleteShader(f);
     NativeProgram* n = new NativeProgram{};
     n->program = p;
+    n->kinds = kinds;
     n->uY = glGetUniformLocation(p, "uY");
     n->uFog = glGetUniformLocation(p, "uFog");
     n->uGray = glGetUniformLocation(p, "uGray");
@@ -1529,9 +1548,6 @@ NativeProgram* GfxRenderingAPIGles2::BuildNative(ShaderProgram* sp, unsigned kin
     unsigned long long id0 = 0, id1 = 0;
     auto it = sPrgIds.find(sp);
     if (it != sPrgIds.end()) { id0 = it->second.first; id1 = it->second.second; }
-    if (!gArmShaderWarm) { // met in the middle of play: saved, so the next start builds it up front
-        if (FILE* sf = fopen("nshaders.txt", "a")) { fprintf(sf, "%016llx %016llx %x\n", id0, id1, kinds); fclose(sf); }
-    }
     if (getenv("BK_SHADERDUMP")) fprintf(stderr, "=== %llx %llx %x\n%s\n---\n%s\n", id0, id1, kinds, vs.c_str(), fs.c_str());
     ArmLog("shader: native %016llx %016llx %03x built in %llu ms\n", id0, id1, kinds, (unsigned long long)(ArmNowMs() - t0));
     return n;

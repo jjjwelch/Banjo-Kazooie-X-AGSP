@@ -31,13 +31,14 @@ struct ShaderProgram {
     GLint lastTexF[2], lastTexW[2], lastTexH[2];
     CCFeatures cc;
     bool nativeOk;                  // the native path can draw it
-    struct { uint32_t kinds; NativeProgram* prg; } native[12];
+    struct { uint32_t kinds; NativeProgram* prg; } native[24]; // (two can be the same program)
     uint8_t numNative;
 };
 
 // a combiner's program for the native path (native_draw.h): the vertices as they are, the rest constants
 struct NativeProgram {
     GLuint program;
+    uint32_t kinds;
     GLint uY, uSt[2], uCl[2], uIn[4], uFog, uGray;
     // what the uniforms hold (they stay in the program): only what changed is sent
     float hY, hSt[2][4], hCl[2][4], hIn[4][4], hFog[4], hGray[4];
@@ -137,7 +138,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     void SetAttribs(uint32_t need);
     friend void NativeSubmit();
     friend void NativeSetState(const NativeState& s);
-    friend NativeProgram* NativeProgramFor(ShaderProgram* prg, unsigned kinds);
+    friend NativeProgram* NativeProgramFor(ShaderProgram* prg, unsigned& kinds);
     void SetPerDrawUniforms();
     void DrawTexturedQuad(GLuint tex, float u0, float v0, float u1, float v1);
     void BindPlain();

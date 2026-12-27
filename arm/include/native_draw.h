@@ -53,7 +53,9 @@ void NativeSubmit();                        // make the draws noted so far
 void NativeRoom();                          // the buffer is full: submit, and go on in the same state
 
 // what a triangle's state asks of the program besides the combiner's own id: what each input is (NK_*, two bits for input j's rgb at 4 * j and
-// two for its alpha above them), and whether the fog's factor is the vertex's (NK_FOG). null: this combiner needs Fast3D's path
+// two for its alpha above them), and whether the fog's factor is the vertex's (NK_FOG). null: this combiner needs Fast3D's path. A set not met
+// before gets the program that takes its 0s and 1s as constants, if that is there (`kinds` comes back as the program's), and its own from the
+// next start on: no compile in the middle of play
 enum : unsigned { NK_CONST = 0, NK_SHADE = 1, NK_ZERO = 2, NK_ONE = 3, NK_FOG = 1u << 16 };
-NativeProgram* NativeProgramFor(struct ShaderProgram* prg, unsigned kinds);
+NativeProgram* NativeProgramFor(struct ShaderProgram* prg, unsigned& kinds);
 } // namespace Fast

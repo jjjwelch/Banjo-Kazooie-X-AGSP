@@ -211,6 +211,16 @@ static void RebuildPaddedPlanes() {
 
 // Culled when all 8 corners are outside one plane.
 static bool PaddedBoxCulled(const f32 boxMin[3], const f32 boxMax[3]) {
+#ifdef LUS_ARM
+    // (the corner furthest to the plane's inside says it for all eight; run for every box the game's models ask about)
+    for (int p = 0; p < 4; p++) {
+        const f32* n = sPadPlanes[p];
+        const f32 least = n[0] * (n[0] >= 0.0f ? boxMin[0] : boxMax[0]) + n[1] * (n[1] >= 0.0f ? boxMin[1] : boxMax[1]) +
+                          n[2] * (n[2] >= 0.0f ? boxMin[2] : boxMax[2]) + n[3];
+        if (!(least < 0.0f)) return true;
+    }
+    return false;
+#endif
     for (int p = 0; p < 4; p++) {
         bool allOutside = true;
         for (int c = 0; c < 8 && allOutside; c++) {

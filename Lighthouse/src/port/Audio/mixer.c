@@ -570,7 +570,36 @@ void aEnvMixerImpl(uint8_t flags, ENVMIX_STATE state, int16_t rvol) {
 #define XOR 1
 #endif
 
-    for (int i = 0; i < nsamples; ++i) {
+#if HAS_NEON && XOR == 1
+    // eight samples at a time (sample i is at i ^ 1), as long as neither side's volume gets to its target within them: the same sums as below
+#define ENV_STEADY(j) (rate[j] == 0 ? t[j] == tgt[j] : rate[j] > 0 ? (int64_t)t[j] + 8 * (int64_t)rate[j] < tgt[j] : (int64_t)t[j] + 8 * (int64_t)rate[j] > tgt[j])
+    static const int32_t kStepLo[4] = { 2, 1, 4, 3 }, kStepHi[4] = { 6, 5, 8, 7 };
+    const int32x4_t stepLo = vld1q_s32(kStepLo), stepHi = vld1q_s32(kStepHi);
+    int start = 0;
+#else
+#define ENV_STEADY(j) 0
+    const int start = 0;
+#endif
+    for (int i = start; i < nsamples; ++i) {
+#if HAS_NEON && XOR == 1
+        while ((i & 7) == 0 && i + 8 <= nsamples && ENV_STEADY(0) && ENV_STEADY(1)) {
+            const int16x8_t s = vld1q_s16(in + i);
+            for (int j = 0; j < 2; ++j) {
+                int16x8_t v;
+                if (rate[j] == 0) {
+                    v = vdupq_n_s16((int16_t)(t[j] >> 16));
+                } else {
+                    const int32x4_t base = vdupq_n_s32(t[j]);
+                    v = vcombine_s16(vshrn_n_s32(vmlaq_n_s32(base, stepLo, rate[j]), 16), vshrn_n_s32(vmlaq_n_s32(base, stepHi, rate[j]), 16));
+                    t[j] += 8 * rate[j];
+                }
+                vst1q_s16(dry[j] + i, vqaddq_s16(vld1q_s16(dry[j] + i), vqdmulhq_s16(s, vqrdmulhq_n_s16(v, voldry))));
+                vst1q_s16(wet[j] + i, vqaddq_s16(vld1q_s16(wet[j] + i), vqdmulhq_s16(s, vqrdmulhq_n_s16(v, volwet))));
+            }
+            i += 8;
+        }
+        if (i >= nsamples) break;
+#endif
         int16_t gain[4];
         int16_t vol[2];
         int16_t* outptr[4];
@@ -601,6 +630,7 @@ void aEnvMixerImpl(uint8_t flags, ENVMIX_STATE state, int16_t rvol) {
     }
 
 #undef XOR
+#undef ENV_STEADY
 
     for (int i = 0; i < 2; ++i) {
         savedstate->t[i] = t[i];

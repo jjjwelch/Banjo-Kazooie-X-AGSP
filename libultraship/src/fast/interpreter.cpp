@@ -35,6 +35,7 @@ extern "C" volatile int gArmShaderWarm;
 #include <arm_neon.h>
 #include <cstddef>
 #include "native_draw.h"
+#include "native_shaders.h"
 #include "gfx_gles2.h"
 #endif
 #include "fast/interpreter.h"
@@ -1637,6 +1638,21 @@ void Interpreter::PrecompileShaders() {
                 if (mRapi->LookupShader(a, b) == nullptr) { LookupOrCreateShaderProgram(a, b); n++; }
             }
             fclose(f);
+        }
+        NativeInit();
+        if (gNat.on) {
+            auto build = [&](uint64_t a, uint64_t b, unsigned kinds) {
+                ShaderProgram* p = mRapi->LookupShader(a, b);
+                if (p == nullptr) p = LookupOrCreateShaderProgram(a, b);
+                if (p != nullptr && NativeProgramFor(p, kinds) != nullptr) n++;
+            };
+            for (const auto& k : kNativeShaders) build(k.id0, k.id1, k.kinds);
+            if (FILE* f = fopen("nshaders.txt", "r")) {
+                unsigned long long a, b;
+                unsigned kinds;
+                while (fscanf(f, "%llx %llx %x", &a, &b, &kinds) == 3) build(a, b, kinds);
+                fclose(f);
+            }
         }
         gArmShaderWarm = 0;
         mRenderingState.mShaderProgram = nullptr;

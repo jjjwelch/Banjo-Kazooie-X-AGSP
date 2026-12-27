@@ -32,6 +32,9 @@ ListenerID EventSystem::RegisterListener(EventID id, EventCallback callback, Eve
 
     listeners->insert(insertIt, newListener);
     registry.Listeners = std::move(listeners);
+#ifdef LUS_ARM
+    Publish(id, registry.Listeners);
+#endif
 
     return newListener.ID;
 }
@@ -58,9 +61,20 @@ void EventSystem::UnregisterListener(EventID id, ListenerID listenerId) {
     auto listeners = std::make_shared<std::vector<EventListener>>(*registry.Listeners);
     listeners->erase(listeners->begin() + (it - registry.Listeners->begin()));
     registry.Listeners = std::move(listeners);
+#ifdef LUS_ARM
+    Publish(id, registry.Listeners);
+#endif
 }
 
 void EventSystem::CallEvent(const EventID id, IEvent* event, const char* file, const int line, const char* key) {
+#ifdef LUS_ARM
+    if (id >= 0 && id < kFast) {
+        if (const std::vector<EventListener>* l = mFast[id].load(std::memory_order_acquire)) {
+            for (size_t i = 0, n = l->size(); i < n; i++) (*l)[i].Function(event);
+        }
+        return;
+    }
+#endif
     std::shared_ptr<const std::vector<EventListener>> listeners;
     {
         std::shared_lock lock(this->mMutex);

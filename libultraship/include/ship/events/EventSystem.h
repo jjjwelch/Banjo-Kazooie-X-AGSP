@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <vector>
 #include <cstdint>
 #include <cstddef>
@@ -137,6 +138,19 @@ class EventSystem {
     std::shared_mutex mMutex;
     std::unordered_map<EventID, Entry> mEventRegistry;
     EventID mInternalEventID = 0;
+#ifdef LUS_ARM
+    // The lists again, for a dispatch to read with no lock, no lookup and no reference counted (four atomic operations each, and the game asks
+    // for hundreds a tick, most with nobody listening). A list that is replaced is kept: a dispatch may still be going through it, and they
+    // change only when a setting does.
+    static constexpr EventID kFast = 1024;
+    std::atomic<const std::vector<EventListener>*> mFast[kFast] = {};
+    std::vector<std::shared_ptr<const std::vector<EventListener>>> mKept;
+    void Publish(EventID id, const std::shared_ptr<const std::vector<EventListener>>& listeners) {
+        if (id < 0 || id >= kFast) return;
+        mKept.push_back(listeners);
+        mFast[id].store(listeners->empty() ? nullptr : listeners.get(), std::memory_order_release);
+    }
+#endif
 };
 
 } // namespace Ship
