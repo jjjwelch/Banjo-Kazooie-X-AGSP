@@ -84,16 +84,21 @@
             @{attr} vec2 vTexCoord@{i};
             @for(j in 0..2)
                 @if(o_clamp[i][j])
+                    @if(!o_native)
                     @if(j == 0)
                         @{attr} float vTexClampS@{i};
                     @else
                         @{attr} float vTexClampT@{i};
+                    @end
                     @end
                 @end
             @end
         @end
     @end
 
+    @if(o_native)
+    @{native_decl}
+    @else
     @if(o_fog) @{attr} vec4 vFog;
     @if(o_grayscale) @{attr} vec4 vGrayscaleColor;
 
@@ -103,6 +108,7 @@
         @else
             @{attr} vec3 vInput@{i + 1};
         @end
+    @end
     @end
 
     @if(o_textures[0]) uniform sampler2D uTex0;
@@ -142,22 +148,32 @@
     #define TEX_SIZE(tex) vec2(texture_width[tex], texture_height[tex])
 
     void main() {
+        @if(o_native)
+        @{native_main}
+        @end
         @for(i in 0..2)
             @if(o_textures[i])
                 @{s = o_clamp[i][0] && !o_noclampfs}
                 @{t = o_clamp[i][1] && !o_noclampfs}
 
-                vec2 texSize@{i} = TEX_SIZE(@{i});
-
-                @if(!s && !t)
-                    vec2 vTexCoordAdj@{i} = vTexCoord@{i};
-                @else
-                    @if(s && t)
-                        vec2 vTexCoordAdj@{i} = clamp(vTexCoord@{i}, 0.5 / texSize@{i}, vec2(vTexClampS@{i}, vTexClampT@{i}));
-                    @elseif(s)
-                        vec2 vTexCoordAdj@{i} = vec2(clamp(vTexCoord@{i}.s, 0.5 / texSize@{i}.s, vTexClampS@{i}), vTexCoord@{i}.t);
+                @if(o_native)
+                    @if(s || t)
+                        vec2 vTexCoordAdj@{i} = clamp(vTexCoord@{i}, uCl@{i}.xy, uCl@{i}.zw);
                     @else
-                        vec2 vTexCoordAdj@{i} = vec2(vTexCoord@{i}.s, clamp(vTexCoord@{i}.t, 0.5 / texSize@{i}.t, vTexClampT@{i}));
+                        vec2 vTexCoordAdj@{i} = vTexCoord@{i};
+                    @end
+                @else
+                    vec2 texSize@{i} = TEX_SIZE(@{i});
+                    @if(!s && !t)
+                        vec2 vTexCoordAdj@{i} = vTexCoord@{i};
+                    @else
+                        @if(s && t)
+                            vec2 vTexCoordAdj@{i} = clamp(vTexCoord@{i}, 0.5 / texSize@{i}, vec2(vTexClampS@{i}, vTexClampT@{i}));
+                        @elseif(s)
+                            vec2 vTexCoordAdj@{i} = vec2(clamp(vTexCoord@{i}.s, 0.5 / texSize@{i}.s, vTexClampS@{i}), vTexCoord@{i}.t);
+                        @else
+                            vec2 vTexCoordAdj@{i} = vec2(vTexCoord@{i}.s, clamp(vTexCoord@{i}.t, 0.5 / texSize@{i}.t, vTexClampT@{i}));
+                        @end
                     @end
                 @end
 

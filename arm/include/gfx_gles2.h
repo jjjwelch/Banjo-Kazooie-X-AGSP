@@ -6,9 +6,11 @@
 #include <map>
 #include <vector>
 #include <string>
+#include <string.h>
 
 #include "fast/backends/gfx_rendering_api.h"
 #include "fast/interpreter.h"
+#include "native_draw.h"
 
 namespace Fast {
 struct ShaderProgram {
@@ -27,6 +29,19 @@ struct ShaderProgram {
     unsigned lastFrame;
     float lastNoise;
     GLint lastTexF[2], lastTexW[2], lastTexH[2];
+    CCFeatures cc;
+    bool nativeOk;                  // the native path can draw it
+    struct { uint16_t kinds; NativeProgram* prg; } native[4];
+    uint8_t numNative;
+};
+
+// a combiner's program for the native path (native_draw.h): the vertices as they are, the rest constants
+struct NativeProgram {
+    GLuint program;
+    GLint uY, uSt[2], uCl[2], uIn[4], uFog, uGray;
+    // what the uniforms hold (they stay in the program): only what changed is sent
+    float hY, hSt[2][4], hCl[2][4], hIn[4][4], hFog[4], hGray[4];
+    bool known;
 };
 
 struct FramebufferGl {
@@ -39,6 +54,8 @@ struct FramebufferGl {
 struct TextureInfoGl {
     uint16_t width = 0, height = 0;
     uint16_t filtering = 0;
+    uint8_t want = 0xFF, have = 0xFE; // filter and wrap modes (as NativeState::texMode): asked for, and set in the texture object
+    uint32_t usedGen = 0;             // the last of gNat's buffers with a draw that reads it
 };
 
 class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
@@ -49,6 +66,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     GfxClipParameters GetClipParameters() override { return { false, mFb[mCurFb].invertY }; }
     void UnloadShader(ShaderProgram* oldPrg) override;
     void LoadShader(ShaderProgram* newPrg) override;
+    void UseShader(ShaderProgram* prg);
     ShaderProgram* CreateAndLoadNewShader(uint64_t id0, uint64_t id1) override;
     ShaderProgram* LookupShader(uint64_t id0, uint64_t id1) override;
     void ShaderGetInfo(ShaderProgram* prg, uint8_t* numInputs, bool usedTextures[2]) override;
@@ -67,7 +85,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     void Init() override;
     void OnResize() override {}
     void StartFrame() override { mFrameCount++; }
-    void EndFrame() override { glFlush(); }
+    void EndFrame() override { NativeSubmit(); glFlush(); }
     void FinishRender() override {}
     int CreateFramebuffer() override;
     void UpdateFramebufferParameters(int fb_id, uint32_t width, uint32_t height, uint32_t msaa_level,
@@ -85,6 +103,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     void* GetFramebufferTextureId(int fbId) override { return (void*)(uintptr_t)mFb[fbId].clrbuf; }
     void SelectTextureFb(int fbId) override;
     void DeleteTexture(uint32_t texId) override {
+        if (texId < mTextures.size() && mTextures[texId].usedGen == gNat.gen) NativeSubmit();
         // the driver unbinds a deleted texture; the records of what is bound must follow, or the id (handed out again by
         // glGenTextures) is taken for still bound, the new picture is uploaded to whatever is bound, and the draws
         // sample another texture or none: wrong, magnified and black textures after a level's textures were cleared
@@ -99,9 +118,26 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     ImTextureID GetTextureById(int id) override { return reinterpret_cast<ImTextureID>(id); }
 
     void PresentToScreen(uint32_t screenW, uint32_t screenH);
+    NativeProgram* BuildNative(ShaderProgram* prg, unsigned kinds);
+    void DrawNative();
+    uint32_t CurTex(int unit) const { return mCurTexIds[unit]; }
+    float TexW(uint32_t id) const { return id < mTextures.size() ? mTextures[id].width : 0; }
+    float TexH(uint32_t id) const { return id < mTextures.size() ? mTextures[id].height : 0; }
+    void WantedArea(int16_t vp[4], int16_t sc[4]) const { memcpy(vp, mWantVp, 8); memcpy(sc, mWantSc, 8); }
+    uint8_t TexMode(uint32_t id) const { return id < mTextures.size() ? mTextures[id].want : 0; }
 
   private:
-    std::string BuildShader(const CCFeatures& cc, bool vertex);
+    std::string BuildShader(const CCFeatures& cc, bool vertex, const std::string* nativeDecl = nullptr,
+                            const std::string* nativeMain = nullptr);
+    void BindTex(int unit, GLuint id);
+    void TexParams(int unit, GLuint id, uint8_t mode);
+    void ApplyViewport(const int16_t vp[4], const int16_t sc[4]);
+    void ApplyDepth(bool test, bool mask, bool decal);
+    void ApplyBlend(bool blend);
+    void SetAttribs(uint32_t need);
+    friend void NativeSubmit();
+    friend void NativeSetState(const NativeState& s);
+    friend NativeProgram* NativeProgramFor(ShaderProgram* prg, unsigned kinds);
     void SetPerDrawUniforms();
     void DrawTexturedQuad(GLuint tex, float u0, float v0, float u1, float v1);
     void BindPlain();
@@ -124,6 +160,9 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     FilteringMode mFilter = FILTER_LINEAR;
     bool mDepthTest = false, mDepthMask = false, mDecal = false;
     int8_t mLastDepthTest = -1, mLastDepthMask = -1, mLastDecal = -1;
+    int16_t mWantVp[4] = {}, mWantSc[4] = {}, mHaveVp[4] = {}, mHaveSc[4] = {};
+    bool mVpKnown = false, mScKnown = false;
+    int8_t mHaveBlend = -1;
     GLuint mBlitProg = 0;
     GLint mBlitPos = -1, mBlitUv = -1, mBlitTex = -1;
 };

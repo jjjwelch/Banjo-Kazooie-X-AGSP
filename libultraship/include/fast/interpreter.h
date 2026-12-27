@@ -244,6 +244,9 @@ struct LoadedVertex {
     bool hwBlend;     // its position moves between ticks by itself, from this one (LusXbox_BlendVertices)
     int16_t hwPrev[3];
 #endif
+#ifdef LUS_ARM
+    uint32_t nslot, ngen; // its place in the native path's vertex buffer, and which buffer (native_draw.h)
+#endif
 };
 
 struct RawTexMetadata {
@@ -509,6 +512,9 @@ class Interpreter {
                           const uint32_t texW[2], const uint32_t texH[2], const uint32_t texW2[2],
                           const uint32_t texH2[2], uint32_t tm);
     void EmitCpuTri(const CpuTriCache& c, LoadedVertex* const v[3], bool isRect);
+    bool NativeTriState(ColorCombiner* comb, struct ShaderProgram* prg, const CpuTriCache& c, uint32_t tm,
+                        const uint32_t texW[2], const uint32_t texH[2], bool isRect);
+    void NativeVertices(size_t n, size_t dest, const F3DVtx* v);
 #endif
     void GfxSpGeometryMode(uint32_t clear, uint32_t set);
     void GfxSpExtraGeometryMode(uint32_t clear, uint32_t set);

@@ -20,6 +20,8 @@ static double sGpuProfLast;
 
 #include "arm_platform.h"
 #include "gfx_arm_window.h"
+#include <math.h>
+#include <stddef.h>
 
 extern const char* kGles2ShaderSource;
 #ifndef GL_DEPTH_COMPONENT24_OES
@@ -27,6 +29,7 @@ extern const char* kGles2ShaderSource;
 #endif
 
 namespace Fast {
+void NativeSetApi(GfxRenderingAPIGles2* api);
 
 #define RAND_NOISE "((random(vec3(floor(gl_FragCoord.xy * noise_scale), float(frame_count))) + 1.0) / 2.0)"
 
@@ -165,7 +168,8 @@ static prism::ContextTypes* UpdateFloats(prism::ContextTypes*, prism::ContextTyp
     return nullptr;
 }
 
-std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex) {
+std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex, const std::string* nativeDecl,
+                                              const std::string* nativeMain) {
     prism::Processor processor;
     prism::ContextItems ctx = {
         { "VERTEX_SHADER", vertex },
@@ -211,6 +215,9 @@ std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex)
         { "opengles", true },
         { "texture", ArmCfgInt("shadertest", 0) == 1 ? "NOTEX" : "texture2D" },   // shadertest=1: no texture reads (a speed test only)
         { "vOutColor", "gl_FragColor" },
+        { "o_native", nativeDecl != nullptr },
+        { "native_decl", nativeDecl ? *nativeDecl : std::string() },
+        { "native_main", nativeMain ? *nativeMain : std::string() },
     };
     if (vertex) {
         ctx["GLSL_VERSION"] = std::string("#version 100\nprecision highp float;");
@@ -239,6 +246,15 @@ void GfxRenderingAPIGles2::DisableAllAttribs() {
     mAttribMask = 0;
 }
 
+void GfxRenderingAPIGles2::SetAttribs(uint32_t need) {
+    const uint32_t off = mAttribMask & ~need, on = need & ~mAttribMask;
+    for (unsigned b = 0; (off | on) >> b; b++) {
+        if (off & (1u << b)) glDisableVertexAttribArray(b);
+        else if (on & (1u << b)) glEnableVertexAttribArray(b);
+    }
+    mAttribMask = need;
+}
+
 void GfxRenderingAPIGles2::UnloadShader(ShaderProgram* old) {
     // no GL calls: the next LoadShader turns on only the arrays it needs that are off, and off those it doesn't use
     // (the interpreter unloads and loads at every shader change, and most of the arrays are the same)
@@ -247,18 +263,18 @@ void GfxRenderingAPIGles2::UnloadShader(ShaderProgram* old) {
 
 void GfxRenderingAPIGles2::LoadShader(ShaderProgram* prg) {
     mCur = prg;
+    if (gNat.on > 0 && prg->uniValid) return; // (made current when Fast3D's path draws with it: DrawTriangles)
+    UseShader(prg);
+}
+
+void GfxRenderingAPIGles2::UseShader(ShaderProgram* prg) {
     if (prg != mLast) {
         glUseProgram(prg->program);
         uint32_t need = 0;
         for (unsigned i = 0; i < prg->numAttribs; i++) {
             if (prg->attribLocations[i] >= 0 && prg->attribLocations[i] < 32) need |= 1u << prg->attribLocations[i];
         }
-        const uint32_t off = mAttribMask & ~need, on = need & ~mAttribMask;
-        for (unsigned b = 0; b < 32; b++) {
-            if (off & (1u << b)) glDisableVertexAttribArray(b);
-            else if (on & (1u << b)) glEnableVertexAttribArray(b);
-        }
-        mAttribMask = need;
+        SetAttribs(need);
         mLast = prg;
     }
     if (!prg->uniValid || prg->lastFrame != mFrameCount) {
@@ -345,6 +361,14 @@ ShaderProgram* GfxRenderingAPIGles2::CreateAndLoadNewShader(uint64_t id0, uint64
         attr(name, cc.opt_alpha ? 4 : 3);
     }
     prg->program = p;
+    prg->cc = cc;
+    prg->numNative = 0;
+    bool plain = cc.numInputs <= 4 && mFilter != FILTER_THREE_POINT && !(cc.opt_noise && ArmCfgInt("noise", 0) != 0);
+    for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 2; j++)
+            for (int k = 0; k < 4; k++)
+                if (cc.c[i][j][k] == SHADER_NOISE || cc.c[i][j][k] == SHADER_LOD_FRAC) plain = false;
+    prg->nativeOk = plain;
     prg->numInputs = cc.numInputs;
     prg->usedTextures[0] = cc.usedTextures[0];
     prg->usedTextures[1] = cc.usedTextures[1];
@@ -380,6 +404,9 @@ void GfxRenderingAPIGles2::ShaderGetInfo(ShaderProgram* prg, uint8_t* numInputs,
 }
 
 void GfxRenderingAPIGles2::ClearShaderCache() {
+    NativeSubmit();
+    for (auto& [key, prg] : mPool)
+        for (int i = 0; i < prg.numNative; i++) { glDeleteProgram(prg.native[i].prg->program); delete prg.native[i].prg; }
     DisableAllAttribs();
     for (auto& [key, prg] : mPool) glDeleteProgram(prg.program);
     mPool.clear();
@@ -394,16 +421,19 @@ uint32_t GfxRenderingAPIGles2::NewTexture() {
 }
 
 void GfxRenderingAPIGles2::SelectTexture(int tile, uint32_t id) {
-    if (mActiveUnit != tile) {
-        mActiveUnit = (int8_t)tile;
-        glActiveTexture(GL_TEXTURE0 + tile);
-    }
-    if (mBoundTex[tile] != id) {
-        mBoundTex[tile] = id;
-        glBindTexture(GL_TEXTURE_2D, id);
-    }
+    // (bound when something is uploaded to it or drawn with it)
     mCurTexIds[tile] = id;
     mCurTile = (uint8_t)tile;
+}
+
+void GfxRenderingAPIGles2::BindTex(int unit, GLuint id) {
+    if (mBoundTex[unit] == id) return;
+    if (mActiveUnit != unit) {
+        mActiveUnit = (int8_t)unit;
+        glActiveTexture(GL_TEXTURE0 + unit);
+    }
+    mBoundTex[unit] = id;
+    glBindTexture(GL_TEXTURE_2D, id);
 }
 
 // what the video log line reports: time spent inside the GL driver for texture uploads and draws
@@ -418,6 +448,10 @@ static inline unsigned long long GlNowNs() {
 
 void GfxRenderingAPIGles2::UploadTexture(const uint8_t* rgba, uint32_t w, uint32_t h) {
     if (!w || !h) return;
+    const GLuint into = mCurTexIds[mCurTile];
+    if (into < mTextures.size() && mTextures[into].usedGen == gNat.gen) NativeSubmit(); // a noted draw still reads what is there now
+    BindTex(mCurTile, into);
+    if (mActiveUnit != (int8_t)mCurTile) { mActiveUnit = (int8_t)mCurTile; glActiveTexture(GL_TEXTURE0 + mCurTile); }
     static const int texfmt = ArmCfgInt("texfmt", 0);   // 1: half-size uploads where nothing is lost visibly
     unsigned long long t0 = GlNowNs();
     gArmGlTexN++;
@@ -466,16 +500,74 @@ static GLint WrapMode(uint32_t v) {
 }
 
 void GfxRenderingAPIGles2::SetSamplerParameters(int tile, bool linear, uint32_t cms, uint32_t cmt) {
-    if (mActiveUnit != tile) {
-        mActiveUnit = (int8_t)tile;
-        glActiveTexture(GL_TEXTURE0 + tile);
+    // (set in the texture object by the next draw that reads it)
+    TextureInfoGl& t = mTextures[mCurTexIds[tile]];
+    t.filtering = !linear ? FILTER_LINEAR : FILTER_THREE_POINT;
+    t.want = (uint8_t)((linear && mFilter == FILTER_LINEAR ? 16 : 0) | (cms & 3) | (cmt & 3) << 2);
+}
+
+// a texture's filter and wrap modes; it is bound to `unit`
+void GfxRenderingAPIGles2::TexParams(int unit, GLuint id, uint8_t mode) {
+    TextureInfoGl& t = mTextures[id];
+    if (t.have == mode || mode == 0xFF) return;
+    if (mActiveUnit != unit) {
+        mActiveUnit = (int8_t)unit;
+        glActiveTexture(GL_TEXTURE0 + unit);
     }
-    const GLint filter = linear && mFilter == FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-    mTextures[mCurTexIds[tile]].filtering = !linear ? FILTER_LINEAR : FILTER_THREE_POINT;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, WrapMode(cms));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, WrapMode(cmt));
+    const unsigned d = t.have >= 32 ? 0xFF : t.have ^ mode;
+    if (d & 16) {
+        const GLint filter = mode & 16 ? GL_LINEAR : GL_NEAREST;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    }
+    if (d & 3) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, WrapMode(mode & 3));
+    if (d & 12) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, WrapMode(mode >> 2 & 3));
+    t.have = mode;
+}
+
+void GfxRenderingAPIGles2::ApplyViewport(const int16_t vp[4], const int16_t sc[4]) {
+    if (!mVpKnown || memcmp(vp, mHaveVp, sizeof(mHaveVp)) != 0) {
+        memcpy(mHaveVp, vp, sizeof(mHaveVp));
+        mVpKnown = true;
+        glViewport(vp[0], vp[1], vp[2], vp[3]);
+    }
+    if (!mScKnown || memcmp(sc, mHaveSc, sizeof(mHaveSc)) != 0) {
+        memcpy(mHaveSc, sc, sizeof(mHaveSc));
+        mScKnown = true;
+        glScissor(sc[0], sc[1], sc[2], sc[3]);
+    }
+}
+
+void GfxRenderingAPIGles2::ApplyDepth(bool test, bool mask, bool decal) {
+    if (mLastDepthTest < 0 || test != (bool)mLastDepthTest || mask != (bool)mLastDepthMask || (decal != (bool)mLastDecal && test)) {
+        if (test || mask) {
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(mask ? GL_TRUE : GL_FALSE);
+            glDepthFunc(test ? (decal ? GL_LEQUAL : GL_LESS) : GL_ALWAYS);
+        } else {
+            glDisable(GL_DEPTH_TEST);
+        }
+        mLastDepthTest = test;
+        mLastDepthMask = mask;
+    }
+    if (decal != (bool)mLastDecal || mLastDecal < 0) {
+        mLastDecal = decal;
+        if (decal) {
+            // bk.ini decalunits: how far a decal is pulled toward the camera (the 24-bit depth steps are tiny)
+            static const int units = ArmCfgInt("decalunits", 8);
+            glPolygonOffset(-2, (GLfloat)-units);
+            glEnable(GL_POLYGON_OFFSET_FILL);
+        } else {
+            glPolygonOffset(0, 0);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+    }
+}
+
+void GfxRenderingAPIGles2::ApplyBlend(bool use) {
+    if (mHaveBlend == (int8_t)use) return;
+    mHaveBlend = use;
+    if (use) glEnable(GL_BLEND); else glDisable(GL_BLEND);
 }
 
 void GfxRenderingAPIGles2::SetDepthTestAndMask(bool test, bool mask) {
@@ -484,21 +576,15 @@ void GfxRenderingAPIGles2::SetDepthTestAndMask(bool test, bool mask) {
 }
 
 void GfxRenderingAPIGles2::SetViewport(int x, int y, int w, int h) {
-    glViewport(x, y, w, h);
+    mWantVp[0] = (int16_t)x; mWantVp[1] = (int16_t)y; mWantVp[2] = (int16_t)w; mWantVp[3] = (int16_t)h; // (set by the next draw)
 }
 
-static int sScissor[4];   // what the game last asked for, to put back after a region clear
 void GfxRenderingAPIGles2::SetScissor(int x, int y, int w, int h) {
-    sScissor[0] = x; sScissor[1] = y; sScissor[2] = w; sScissor[3] = h;
-    glScissor(x, y, w, h);
+    mWantSc[0] = (int16_t)x; mWantSc[1] = (int16_t)y; mWantSc[2] = (int16_t)w; mWantSc[3] = (int16_t)h;
 }
 
 void GfxRenderingAPIGles2::SetUseAlpha(bool use) {
-    int8_t v = use ? 1 : 0;
-    if (mBlend != v) {
-        mBlend = v;
-        if (use) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-    }
+    mBlend = use ? 1 : 0;
 }
 
 void GfxRenderingAPIGles2::SetPerDrawUniforms() {
@@ -571,6 +657,15 @@ static void MeterFill(const float* buf, size_t tris, size_t fl, bool noDepth) {
 }
 
 void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
+    NativeSubmit(); // the order
+    UseShader(mCur);
+    for (int u = 0; u < 2; u++) {
+        if (!mCur->usedTextures[u]) continue;
+        BindTex(u, mCurTexIds[u]);
+        if (mCurTexIds[u] < mTextures.size()) TexParams(u, mCurTexIds[u], mTextures[mCurTexIds[u]].want);
+    }
+    ApplyViewport(mWantVp, mWantSc);
+    ApplyBlend(mBlend > 0);
     // the interpreter's CPU triangle path (tricache) writes the colour inputs already as bytes (packcolor): a vertex is
     // its floats before the inputs, then 4 bytes for each input
     static const int emitPacked = ArmCfgInt("packcolor", 1) && ArmCfgInt("tricache", 1);
@@ -593,29 +688,7 @@ void GfxRenderingAPIGles2::DrawTriangles(float buf[], size_t len, size_t tris) {
                sTraceDraws, ArmFbSample(mFb[mCurFb].width, mFb[mCurFb].height), tris, mCurFb, (int)mDepthTest, (int)mDepthMask, (int)mBlend, (int)mCur->usedTextures[0], (int)mCur->usedTextures[1], mnx, mxx, mny, mxy);
         sTraceDraws++;
     }
-    if (mDepthTest != (bool)mLastDepthTest || mDepthMask != (bool)mLastDepthMask || mLastDepthTest < 0) {
-        mLastDepthTest = mDepthTest;
-        mLastDepthMask = mDepthMask;
-        if (mDepthTest || mDepthMask) {
-            glEnable(GL_DEPTH_TEST);
-            glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
-            glDepthFunc(mDepthTest ? (mDecal ? GL_LEQUAL : GL_LESS) : GL_ALWAYS);
-        } else {
-            glDisable(GL_DEPTH_TEST);
-        }
-    }
-    if (mDecal != (bool)mLastDecal) {
-        mLastDecal = mDecal;
-        if (mDecal) {
-            // bk.ini decalunits: how far a decal is pulled toward the camera (the 24-bit depth steps are tiny)
-            static const int units = ArmCfgInt("decalunits", 8);
-            glPolygonOffset(-2, (GLfloat)-units);
-            glEnable(GL_POLYGON_OFFSET_FILL);
-        } else {
-            glPolygonOffset(0, 0);
-            glDisable(GL_POLYGON_OFFSET_FILL);
-        }
-    }
+    ApplyDepth(mDepthTest, mDepthMask, mDecal);
     SetPerDrawUniforms();
     // client arrays: no buffer object to reallocate for each draw
     static const int packColor = ArmCfgInt("packcolor", 1);
@@ -783,6 +856,8 @@ void GfxRenderingAPIGles2::Init() {
            (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
     static GfxRenderingAPIGles2* self;
     self = this;
+    NativeSetApi(this);
+    NativeInit();
     Fast::gArmPresentHook = [](uint32_t w, uint32_t h) { self->PresentToScreen(w, h); };
 }
 
@@ -808,6 +883,7 @@ static GLenum DepthFmt() { static int d16 = ArmCfgInt("depth16", 0); return d16 
 
 void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint32_t h, uint32_t, bool invertY, bool,
                                                        bool hasDepth, bool) {
+    NativeSubmit();
     FramebufferGl& fb = mFb[id];
     w = std::max(w, 1U);
     h = std::max(h, 1U);
@@ -867,6 +943,7 @@ void GfxRenderingAPIGles2::UpdateFramebufferParameters(int id, uint32_t w, uint3
 }
 
 void GfxRenderingAPIGles2::StartDrawToFramebuffer(int id, float noise) {
+    NativeSubmit();
     if (id >= 3 && ArmCfgInt("pausedump", 0) == 2) {
         static int n; if (n++ < 60) ArmLog("video: draw to framebuffer %d\n", id);
     }
@@ -876,6 +953,7 @@ void GfxRenderingAPIGles2::StartDrawToFramebuffer(int id, float noise) {
 }
 
 void GfxRenderingAPIGles2::ClearFramebuffer(bool color, bool depth) {
+    NativeSubmit();
     if (color && mCurFb >= 3 && ArmCfgInt("pausedump", 0) == 2) {
         static int n; if (n++ < 60) ArmLog("video: CLEAR COLOUR of framebuffer %d\n", mCurFb);
     }
@@ -883,18 +961,19 @@ void GfxRenderingAPIGles2::ClearFramebuffer(bool color, bool depth) {
     glDepthMask(GL_TRUE);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear((color ? GL_COLOR_BUFFER_BIT : 0) | (depth ? GL_DEPTH_BUFFER_BIT : 0));
-    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    mLastDepthTest = -1;
     glEnable(GL_SCISSOR_TEST);
 }
 
 void GfxRenderingAPIGles2::ClearDepthRegion(int x, int y, int w, int h) {
+    NativeSubmit();
     glScissor(x, y, w, h);
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT);
-    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
-    // the interpreter doesn't know the scissor changed: everything drawn after it (the digits of the jiggy counter
-    // and other HUD text) was cut to this small region
-    glScissor(sScissor[0], sScissor[1], sScissor[2], sScissor[3]);
+    // (the next draw sets its own again: everything drawn after it, the digits of the jiggy counter and other HUD text, was once
+    // cut to this small region)
+    mLastDepthTest = -1;
+    mScKnown = false;
 }
 
 void GfxRenderingAPIGles2::SelectTextureFb(int id) {
@@ -902,6 +981,7 @@ void GfxRenderingAPIGles2::SelectTextureFb(int id) {
 }
 
 void GfxRenderingAPIGles2::SetTextureFilter(FilteringMode mode) {
+    NativeSubmit();
     gfx_texture_cache_clear();
     // the GPU's own bilinear filter unless bk.ini filter3=1 asks for the N64's 3-point one (three texture reads a
     // texel done in the shader: far too much for the Mali-400)
@@ -923,7 +1003,8 @@ void GfxRenderingAPIGles2::DrawTexturedQuad(GLuint tex, float u0, float v0, floa
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     mLastDepthTest = -1;
-    mBlend = -1;
+    mHaveBlend = -1;
+    mVpKnown = false; // (the caller's)
     glEnableVertexAttribArray(mBlitPos);
     glEnableVertexAttribArray(mBlitUv);
     glVertexAttribPointer(mBlitPos, 2, GL_FLOAT, GL_FALSE, 16, q);
@@ -980,6 +1061,7 @@ static int sPauseBackSrc = 0;
 void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy0, int sx1, int sy1, int dx0, int dy0,
                                            int dx1, int dy1) {
     if (dstId >= (int)mFb.size() || srcId >= (int)mFb.size()) return;
+    NativeSubmit();
     const FramebufferGl& src = mFb[srcId];
     const FramebufferGl& dst = mFb[dstId];
     if (!src.width || !src.height) return;
@@ -1022,7 +1104,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
         if (sBackLogged == 5 || sBackLogged == 8) sTraceDraws = 1;
         glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
     }
-    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    mLastDepthTest = -1;
     {   // bk.ini pausedump=1: say what each copy was and save the copy's picture (for finding the pause menu glitch)
         static int dump = ArmCfgInt("pausedump", 0);
         static int n;
@@ -1080,6 +1162,7 @@ void GfxRenderingAPIGles2::CopyFramebuffer(int dstId, int srcId, int sx0, int sy
 void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
     const FramebufferGl& fb = mFb[0];
     if (!fb.fbo) return;
+    NativeSubmit();
     {   // the speed experiment (see gfx_arm_window.cpp): 16-bit depth for a while, a nearest-filter blit for a while
         static int applied = 0;
         if (applied != Fast::gArmExpPhase) {
@@ -1164,13 +1247,14 @@ void GfxRenderingAPIGles2::PresentToScreen(uint32_t sw, uint32_t sh) {
     glViewport(0, 0, sw, sh);
     glDepthMask(GL_FALSE);
     DrawTexturedQuad(fb.clrbuf, 0, 0, 1, 1);
-    glDepthMask(mDepthMask ? GL_TRUE : GL_FALSE);
+    mLastDepthTest = -1;
     glEnable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, mFb[mCurFb].fbo);
 }
 
 void GfxRenderingAPIGles2::ReadFramebufferToCPU(int id, uint32_t w, uint32_t h, uint16_t* out) {
     if (id >= (int)mFb.size()) return;
+    NativeSubmit();
     glBindFramebuffer(GL_FRAMEBUFFER, mFb[id].fbo);
     std::vector<uint8_t> px((size_t)w * h * 4);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
@@ -1188,5 +1272,221 @@ GfxRenderingAPIGles2::GetPixelDepth(int, const std::set<std::pair<float, float>>
     for (const auto& c : coordinates) res.emplace(c, 0xFFFC);
     return res;
 }
+
+
+// ------------------------------------------------------------------------------------------------ the native path (native_draw.h)
+NativeDraw gNat = { nullptr, nullptr, 0, 0, 1, -1, 0, 0 };
+static GfxRenderingAPIGles2* sNatApi;
+struct NativeRecord {
+    NativeState s;
+    uint32_t first;
+};
+static std::vector<NativeRecord> sNatRec;
+unsigned gArmNatSubmits, gArmNatDraws, gArmNatTris, gArmNatVerts;
+unsigned long long gArmNatNs;
+
+void NativeInit() {
+    if (gNat.on >= 0) return;
+    gNat.on = ArmCfgInt("native", 1) != 0;
+    if (!gNat.on) return;
+    gNat.verts = (NativeVtx*)malloc(sizeof(NativeVtx) * NativeDraw::kMaxVerts);
+    gNat.idx = (uint16_t*)malloc(sizeof(uint16_t) * NativeDraw::kMaxIndices);
+    sNatRec.reserve(512);
+    ArmLog("video: the native drawing path is on (bk.ini native=0 for Fast3D's)\n");
+}
+
+void NativeSetState(const NativeState& s) {
+    if (!sNatRec.empty()) {
+        NativeRecord& l = sNatRec.back();
+        if (memcmp(&l.s, &s, sizeof(s)) == 0) return;
+        if (l.first == gNat.ni) { // nothing drawn in it (every triangle culled)
+            l.s = s;
+            for (int u = 0; u < 2; u++) if (s.tex[u] < sNatApi->mTextures.size()) sNatApi->mTextures[s.tex[u]].usedGen = gNat.gen;
+            return;
+        }
+    }
+    sNatRec.push_back({ s, gNat.ni });
+    for (int u = 0; u < 2; u++) if (s.tex[u] < sNatApi->mTextures.size()) sNatApi->mTextures[s.tex[u]].usedGen = gNat.gen;
+}
+
+void NativeSubmit() {
+    if (gNat.ni != 0) sNatApi->DrawNative();
+    if (gNat.nv != 0 || !sNatRec.empty()) {
+        sNatRec.clear();
+        gNat.nv = gNat.ni = 0;
+        gNat.gen++;
+    }
+}
+
+void NativeRoom() {
+    const NativeState s = sNatRec.back().s;
+    NativeSubmit();
+    NativeSetState(s);
+}
+
+NativeProgram* NativeProgramFor(ShaderProgram* prg, unsigned kinds) {
+    if (!prg->nativeOk) return nullptr;
+    for (int i = 0; i < prg->numNative; i++)
+        if (prg->native[i].kinds == kinds) return prg->native[i].prg;
+    if (prg->numNative >= 4) return nullptr;
+    NativeProgram* n = sNatApi->BuildNative(prg, kinds);
+    prg->native[prg->numNative].kinds = (uint16_t)kinds;
+    prg->native[prg->numNative++].prg = n;
+    return n;
+}
+
+NativeProgram* GfxRenderingAPIGles2::BuildNative(ShaderProgram* sp, unsigned kinds) {
+    const CCFeatures& cc = sp->cc;
+    const uint64_t t0 = ArmNowMs();
+    std::string vs = "#version 100\nprecision highp float;\nattribute vec4 aPos;\nattribute vec2 aUv;\nattribute vec4 aCol;\nuniform float uY;\n";
+    std::string vm = "void main() {\n gl_Position = vec4(aPos.x, aPos.y * uY, aPos.zw);\n";
+    std::string decl, body;
+    bool shade = false;
+    for (int t = 0; t < 2; t++) {
+        if (!cc.usedTextures[t]) continue;
+        const std::string n = std::to_string(t);
+        vs += "uniform vec4 uSt" + n + ";\nvarying vec2 vTexCoord" + n + ";\n";
+        vm += " vTexCoord" + n + " = aUv * uSt" + n + ".xy + uSt" + n + ".zw;\n";
+        if (cc.clamp[t][0] || cc.clamp[t][1]) decl += "uniform vec4 uCl" + n + ";\n";
+    }
+    for (int j = 0; j < cc.numInputs; j++) {
+        const std::string n = std::to_string(j + 1);
+        const bool rgb = kinds >> j & 1, a = kinds >> (4 + j) & 1;
+        shade |= rgb || (a && cc.opt_alpha);
+        if (cc.opt_alpha) {
+            if (!rgb || !a) decl += "uniform vec4 uIn" + n + ";\n";
+            body += "vec4 vInput" + n + " = " + (rgb && a ? "vCol" : rgb ? "vec4(vCol.rgb, uIn" + n + ".a)" : a ? "vec4(uIn" + n + ".rgb, vCol.a)" : "uIn" + n) + ";\n";
+        } else {
+            if (!rgb) decl += "uniform vec4 uIn" + n + ";\n";
+            body += "vec3 vInput" + n + " = " + (rgb ? "vCol.rgb" : "uIn" + n + ".rgb") + ";\n";
+        }
+    }
+    if (cc.opt_fog) {
+        decl += "uniform vec4 uFog;\n";
+        body += kinds & 256 ? "vec4 vFog = vec4(uFog.rgb, vCol.a);\n" : "vec4 vFog = uFog;\n";
+        shade |= (kinds & 256) != 0;
+    }
+    if (cc.opt_grayscale) {
+        decl += "uniform vec4 uGray;\n";
+        body += "vec4 vGrayscaleColor = uGray;\n";
+    }
+    if (shade) {
+        vs += "varying vec4 vCol;\n";
+        vm += " vCol = aCol;\n";
+        decl += "varying vec4 vCol;\n";
+    }
+    vs += vm + "}\n";
+    const std::string fs = BuildShader(cc, false, &decl, &body);
+    const GLuint v = Compile(GL_VERTEX_SHADER, vs, "native vertex"), f = Compile(GL_FRAGMENT_SHADER, fs, "native fragment");
+    const GLuint p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glBindAttribLocation(p, 0, "aPos");
+    glBindAttribLocation(p, 1, "aUv");
+    glBindAttribLocation(p, 2, "aCol");
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[2048] = {};
+        glGetProgramInfoLog(p, sizeof(log) - 1, nullptr, log);
+        ArmLog("shader: native link failed: %s\n", log);
+        ArmExitNow();
+    }
+    glDeleteShader(v);
+    glDeleteShader(f);
+    NativeProgram* n = new NativeProgram{};
+    n->program = p;
+    n->uY = glGetUniformLocation(p, "uY");
+    n->uFog = glGetUniformLocation(p, "uFog");
+    n->uGray = glGetUniformLocation(p, "uGray");
+    for (int t = 0; t < 2; t++) {
+        const std::string i = std::to_string(t);
+        n->uSt[t] = glGetUniformLocation(p, ("uSt" + i).c_str());
+        n->uCl[t] = glGetUniformLocation(p, ("uCl" + i).c_str());
+    }
+    for (int j = 0; j < 4; j++) n->uIn[j] = glGetUniformLocation(p, ("uIn" + std::to_string(j + 1)).c_str());
+    glUseProgram(p);
+    mLast = nullptr;
+    for (int t = 0; t < 2; t++) {
+        const GLint l = glGetUniformLocation(p, t ? "uTex1" : "uTex0");
+        if (l >= 0) glUniform1i(l, t);
+    }
+    unsigned long long id0 = 0, id1 = 0;
+    auto it = sPrgIds.find(sp);
+    if (it != sPrgIds.end()) { id0 = it->second.first; id1 = it->second.second; }
+    if (!gArmShaderWarm) { // met in the middle of play: saved, so the next start builds it up front
+        if (FILE* sf = fopen("nshaders.txt", "a")) { fprintf(sf, "%016llx %016llx %x\n", id0, id1, kinds); fclose(sf); }
+    }
+    if (getenv("BK_SHADERDUMP")) fprintf(stderr, "=== %llx %llx %x\n%s\n---\n%s\n", id0, id1, kinds, vs.c_str(), fs.c_str());
+    ArmLog("shader: native %016llx %016llx %03x built in %llu ms\n", id0, id1, kinds, (unsigned long long)(ArmNowMs() - t0));
+    return n;
+}
+
+void GfxRenderingAPIGles2::DrawNative() {
+    const unsigned long long t0 = GlNowNs();
+    static GLuint vb[8], ib[8];
+    static unsigned next;
+    if (!vb[0]) { glGenBuffers(8, vb); glGenBuffers(8, ib); }
+    const unsigned k = next++ & 7;
+    glBindBuffer(GL_ARRAY_BUFFER, vb[k]);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(gNat.nv * sizeof(NativeVtx)), gNat.verts, GL_STREAM_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib[k]);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(gNat.ni * 2), gNat.idx, GL_STREAM_DRAW);
+    SetAttribs(7);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(NativeVtx), (const void*)offsetof(NativeVtx, x));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(NativeVtx), (const void*)offsetof(NativeVtx, u));
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(NativeVtx), (const void*)offsetof(NativeVtx, c));
+    const NativeProgram* cur = nullptr;
+    auto vec4 = [](GLint loc, float* have, const float* want) {
+        if (loc >= 0 && memcmp(have, want, 16) != 0) {
+            memcpy(have, want, 16);
+            glUniform4fv(loc, 1, want);
+        }
+    };
+    const size_t n = sNatRec.size();
+    for (size_t i = 0; i < n; i++) {
+        const NativeRecord& r = sNatRec[i];
+        const uint32_t end = i + 1 < n ? sNatRec[i + 1].first : gNat.ni;
+        if (end == r.first) continue;
+        const NativeState& s = r.s;
+        NativeProgram* p = s.prg;
+        if (p != cur) {
+            cur = p;
+            glUseProgram(p->program);
+        }
+        if (!p->known) {
+            p->known = true;
+            memset(&p->hY, 0x7F, sizeof(NativeProgram) - offsetof(NativeProgram, hY) - sizeof(p->known) - 3);
+            p->hY = 0.0f;
+        }
+        const float y = s.blend & 2 ? -1.0f : 1.0f;
+        if (p->hY != y) { p->hY = y; glUniform1f(p->uY, y); }
+        for (int t = 0; t < 2; t++) {
+            if (p->uSt[t] < 0) continue;
+            BindTex(t, s.tex[t]);
+            if (s.tex[t] < mTextures.size()) TexParams(t, s.tex[t], s.texMode[t]);
+            vec4(p->uSt[t], p->hSt[t], s.st[t]);
+            vec4(p->uCl[t], p->hCl[t], s.cl[t]);
+        }
+        for (int j = 0; j < 4; j++) vec4(p->uIn[j], p->hIn[j], s.in[j]);
+        vec4(p->uFog, p->hFog, s.fog);
+        vec4(p->uGray, p->hGray, s.gray);
+        ApplyViewport(s.vp, s.sc);
+        ApplyBlend(s.blend & 1);
+        ApplyDepth(s.depth & 1, s.depth & 2, s.depth & 4);
+        glDrawElements(GL_TRIANGLES, (GLsizei)(end - r.first), GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(r.first * 2));
+        gArmNatDraws++;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    mLast = nullptr; // (Fast3D's path makes its program current again)
+    gArmNatSubmits++;
+    gArmNatTris += gNat.ni / 3;
+    gArmNatVerts += gNat.nv;
+    gArmNatNs += GlNowNs() - t0;
+}
+
+void NativeSetApi(GfxRenderingAPIGles2* api) { sNatApi = api; }
 
 } // namespace Fast

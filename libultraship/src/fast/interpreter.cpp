@@ -31,6 +31,12 @@ extern "C" volatile int gArmShaderWarm;
 #include "fast/types.h"
 #include <string>
 
+#ifdef LUS_ARM
+#include <arm_neon.h>
+#include <cstddef>
+#include "native_draw.h"
+#include "gfx_gles2.h"
+#endif
 #include "fast/interpreter.h"
 #include "fast/lus_gbi.h"
 #include "fast/backends/gfx_window_manager_api.h"
@@ -3378,7 +3384,72 @@ void Interpreter::AdjustWidthHeightForScale(uint32_t& width, uint32_t& height, u
     }
 }
 
+#ifdef LUS_ARM
+static bool sNatValid; // the last triangle's state is the native path's current one (while mHwFast says nothing changed since)
+
+// vertices that aren't lit, on the vector unit: the position, what it is outside of, the fog's factor, the texture coordinates
+void Interpreter::NativeVertices(size_t n, size_t dest, const F3DVtx* vtx) {
+    const float aspect = AdjXForAspectRatio(1.0f);
+    const float (*m)[4] = mRsp->MP_matrix;
+    float32x4_t m0 = vld1q_f32(m[0]), m1 = vld1q_f32(m[1]), m2 = vld1q_f32(m[2]), m3 = vld1q_f32(m[3]);
+    m0 = vsetq_lane_f32(m[0][0] * aspect, m0, 0);
+    m1 = vsetq_lane_f32(m[1][0] * aspect, m1, 0);
+    m2 = vsetq_lane_f32(m[2][0] * aspect, m2, 0);
+    m3 = vsetq_lane_f32(m[3][0] * aspect, m3, 0);
+    static const uint32_t kLow[4] = { 1, 4, 0, 0 }, kHigh[4] = { 2, 8, 32, 0 }; // CLIP_LEFT BOTTOM; RIGHT TOP FAR
+    const uint32x4_t low = vld1q_u32(kLow), high = vld1q_u32(kHigh);
+    const bool fog = (mRsp->geometry_mode & G_FOG) != 0;
+    const float32x2_t fogK = vset_lane_f32((float)mRsp->fog_offset, vdup_n_f32((float)mRsp->fog_mul), 1); // mul, offset
+    const int32_t scale[2] = { mRsp->texture_scaling_factor.s, mRsp->texture_scaling_factor.t };
+    const int32x2_t sc = vld1_s32(scale);
+    LoadedVertex* d = &mRsp->loaded_vertices[dest];
+    for (; n != 0; n--, vtx++, d++) {
+        const F3DVtx_t& v = vtx->v;
+        const float32x4_t p = vmlaq_n_f32(vmlaq_n_f32(vmlaq_n_f32(m3, m0, (float)v.ob[0]), m1, (float)v.ob[1]), m2, (float)v.ob[2]);
+        vst1q_f32(&d->x, p);
+        const float32x4_t w = vdupq_lane_f32(vget_high_f32(p), 1);
+        const uint32x4_t out = vorrq_u32(vandq_u32(vcltq_f32(p, vnegq_f32(w)), low), vandq_u32(vcgtq_f32(p, w), high));
+        const uint32x2_t o2 = vorr_u32(vget_low_u32(out), vget_high_u32(out));
+        vst1_lane_u8(&d->clip_rej, vreinterpret_u8_u32(vorr_u32(o2, vdup_lane_u32(o2, 1))), 0);
+        // the coordinates, as shorts (they wrap), then as floats
+        const int32x2_t tc = vget_low_s32(vmovl_s16(vld1_dup_s16(&v.tc[0])));
+        int32x2_t uv = vset_lane_s32(v.tc[1], tc, 1);
+        uv = vshr_n_s32(vshl_n_s32(vshr_n_s32(vmul_s32(uv, sc), 16), 16), 16);
+        vst1_f32(&d->u, vcvt_f32_s32(uv));
+        memcpy(&d->color, v.cn, 4);
+        if (fog) {
+            const float zz = d->z, ww = d->w;
+            float f;
+            if (ww >= 0.001f) {
+                float32x2_t e = vrecpe_f32(vget_low_f32(w));
+                e = vmul_f32(e, vrecps_f32(vget_low_f32(w), e));
+                e = vmul_f32(e, vrecps_f32(vget_low_f32(w), e));
+                f = zz * vget_lane_f32(e, 0) * vget_lane_f32(fogK, 0) + vget_lane_f32(fogK, 1);
+            } else {
+                const float winv = ww <= -0.001f ? 32767.0f : 1000.0f; // (as GfxSpVertex has it)
+                f = zz * winv * mRsp->fog_mul + mRsp->fog_offset;
+            }
+            d->color.a = f <= 0.0f ? 0 : f >= 255.0f ? 255 : (uint8_t)f;
+        }
+        d->ngen = 0;
+        d->hw = false;
+        d->light = 0;
+    }
+}
+#endif
+
 void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx* vertices) {
+#ifdef LUS_ARM
+    if (gNat.on > 0) {
+        if (vertices == nullptr || dest_index >= MAX_VERTICES) return;
+        if (n_vertices > MAX_VERTICES - dest_index) n_vertices = MAX_VERTICES - dest_index;
+        if (!(mRsp->geometry_mode & (G_LIGHTING | G_LIGHTING_POSITIONAL))) {
+            NativeVertices(n_vertices, dest_index, vertices);
+            return;
+        }
+        for (size_t i = 0; i < n_vertices; i++) mRsp->loaded_vertices[dest_index + i].ngen = 0;
+    }
+#endif
 #ifdef LUS_XBOX
     // the position as one SSE vector: x, y, z and w are a row combination of the matrix (~10,000
     // vertices a Clock Town frame, each made again for every interpolated frame)
@@ -3866,6 +3937,9 @@ void Interpreter::EnsureTransformed(LoadedVertex* d) {
 #endif
 
 void Interpreter::GfxSpModifyVertex(uint16_t vtx_idx, uint8_t where, uint32_t val) {
+#ifdef LUS_ARM
+    if (vtx_idx < MAX_VERTICES) mRsp->loaded_vertices[vtx_idx].ngen = 0; // (another vertex from here on)
+#endif
     SUPPORT_CHECK(where == G_MWO_POINT_ST);
 
     int16_t s = (int16_t)(val >> 16);
@@ -4127,6 +4201,108 @@ void Interpreter::EmitCpuTri(const CpuTriCache& c, LoadedVertex* const v_arr[3],
 }
 
 static Interpreter::CpuTriCache sCpuTri;
+
+// what the triangles after this are drawn with, for the native path. false: it can't, they go Fast3D's way
+bool Interpreter::NativeTriState(ColorCombiner* comb, ShaderProgram* prg, const CpuTriCache& c, uint32_t tm,
+                                 const uint32_t texW[2], const uint32_t texH[2], bool isRect) {
+    unsigned kinds = 0;
+    for (int j = 0; j < c.numInputs; j++) {
+        if (c.in[0][j].kind == 2 || (c.useAlpha && c.in[1][j].kind == 2)) return false; // (a triangle's own distance)
+        if (c.in[0][j].kind == 1) kinds |= 1u << j;
+        if (c.useAlpha && c.in[1][j].kind == 1 && !(c.useFog && !c.useBlendColor)) kinds |= 16u << j;
+    }
+    if (c.useFog && !c.useBlendColor) kinds |= 256;
+    if (c.zFrom01) return false;
+    NativeProgram* p = NativeProgramFor(prg, kinds);
+    if (p == nullptr) return false;
+    if (mBufVboLen > 0) Flush(); // Fast3D's triangles first: the order
+    NativeState s;
+    memset(&s, 0, sizeof(s));
+    s.prg = p;
+    GfxRenderingAPIGles2* api = static_cast<GfxRenderingAPIGles2*>(mRapi);
+    const float add = (c.linear && !isRect) ? 0.5f : 0.0f;
+    for (int t = 0; t < 2; t++) {
+        if (!c.used[t]) continue;
+        const CpuTriCache::Tex& x = c.tex[t];
+        s.tex[t] = api->CurTex(t);
+        s.texMode[t] = api->TexMode(s.tex[t]);
+        s.st[t][0] = x.su * x.invW;
+        s.st[t][1] = x.sv * x.invH;
+        s.st[t][2] = (add - x.uls4) * x.invW;
+        s.st[t][3] = (add - x.ult4) * x.invH;
+        if (c.clampS[t] || c.clampT[t]) {
+            // (half a texel in; the size the shader used was the texture's own)
+            const float w = api->TexW(s.tex[t]), h = api->TexH(s.tex[t]);
+            s.cl[t][0] = !c.clampS[t] ? -60000.0f : w > 0 ? 0.5f / w : 0.0f;
+            s.cl[t][1] = !c.clampT[t] ? -60000.0f : h > 0 ? 0.5f / h : 0.0f;
+            s.cl[t][2] = c.clampS[t] ? x.clampSv : 60000.0f;
+            s.cl[t][3] = c.clampT[t] ? x.clampTv : 60000.0f;
+        }
+    }
+    s.depth = (mRenderingState.depth_test_and_mask & 3) | (mRenderingState.decal_mode ? 4 : 0);
+    s.blend = (mRenderingState.alpha_blend ? 1 : 0) | (c.invertY ? 2 : 0);
+    api->WantedArea(s.vp, s.sc);
+    for (int j = 0; j < c.numInputs; j++) {
+        if (c.in[0][j].kind == 0) {
+            s.in[j][0] = c.in[0][j].c[0];
+            s.in[j][1] = c.in[0][j].c[1];
+            s.in[j][2] = c.in[0][j].c[2];
+        }
+        if (c.useAlpha) {
+            // (the shade's alpha is 100% where the fog has taken its place)
+            s.in[j][3] = c.in[1][j].kind == 0 ? c.in[1][j].c[3] : (kinds >> (4 + j) & 1) ? 0.0f : 1.0f;
+        }
+    }
+    if (c.useFog) memcpy(s.fog, c.fog, sizeof(s.fog));
+    if (kinds & 256) s.fog[3] = 0.0f;
+    if (c.useGrayscale) memcpy(s.gray, c.gray, sizeof(s.gray));
+    NativeSetState(s);
+    return true;
+}
+
+static inline uint32_t NatSlot(LoadedVertex* v) {
+    if (__builtin_expect(v->ngen != gNat.gen, 0)) {
+        v->ngen = gNat.gen;
+        v->nslot = gNat.nv;
+        memcpy(&gNat.verts[gNat.nv++], &v->x, sizeof(NativeVtx));
+    }
+    return v->nslot;
+}
+
+static_assert(offsetof(LoadedVertex, u) == offsetof(NativeVtx, u) && offsetof(LoadedVertex, color) == offsetof(NativeVtx, c));
+
+static inline void NatEmit(LoadedVertex* a, LoadedVertex* b, LoadedVertex* c) {
+    if (__builtin_expect(gNat.nv + 3 > NativeDraw::kMaxVerts || gNat.ni + 3 > NativeDraw::kMaxIndices, 0)) NativeRoom();
+    uint16_t* o = &gNat.idx[gNat.ni];
+    o[0] = (uint16_t)NatSlot(a);
+    o[1] = (uint16_t)NatSlot(b);
+    o[2] = (uint16_t)NatSlot(c);
+    gNat.ni += 3;
+}
+
+// a triangle of the display list: out of sight or turned away, noted under the last one's state, or its state worked out (GfxSpTri1)
+static inline void NatTri(Interpreter* g, unsigned i0, unsigned i1, unsigned i2) {
+    RSP* rsp = g->mRsp;
+    LoadedVertex* a = &rsp->loaded_vertices[i0];
+    LoadedVertex* b = &rsp->loaded_vertices[i1];
+    LoadedVertex* c = &rsp->loaded_vertices[i2];
+    if (a->clip_rej & b->clip_rej & c->clip_rej) return;
+    const uint32_t cull = rsp->geometry_mode & (gNat.cullFront | gNat.cullBack);
+    if (cull != 0) {
+        if (cull == (gNat.cullFront | gNat.cullBack)) return;
+        // which way it faces: the sign of the corners' determinant (no divisions; a corner behind the eye comes out right too)
+        const float ex = b->x - a->x, ey = b->y - a->y, ew = b->w - a->w;
+        const float fx = c->x - a->x, fy = c->y - a->y, fw = c->w - a->w;
+        float det = a->x * (ey * fw - ew * fy) + a->y * (ew * fx - ex * fw) + a->w * (ex * fy - ey * fx);
+        if ((rsp->extra_geometry_mode & G_EX_INVERT_CULLING) != 0) det = -det;
+        if (cull == gNat.cullBack ? det <= 0.0f : det >= 0.0f) return;
+    }
+    if (__builtin_expect(g->mHwFast && sNatValid, 1)) {
+        NatEmit(a, b, c);
+        return;
+    }
+    g->GfxSpTri1((uint8_t)i0, (uint8_t)i1, (uint8_t)i2, false);
+}
 #endif
 
 void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
@@ -4253,6 +4429,11 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     // no state command since the last triangle drew: its state is still the one cached (Interpreter::mHwFast, kept
     // by gfx_step), and the draw's own checks (shader, blend, sampler, textures) would all find nothing to change
     // (not a rectangle: its command sets the combiner and the tile for itself before it draws, as mHwFast still says the old)
+    if (gNat.on > 0 && !is_rect && mHwFast && sNatValid) {
+        NatEmit(v1, v2, v3);
+        return;
+    }
+    sNatValid = false;
     static const int triCache = ArmCfgInt("tricache", 1);
     if (triCache && !hwVerts && !is_rect && mHwFast && sCpuTri.valid) {
         XboxTimed timedFast(sXboxSlowCycles);
@@ -4730,6 +4911,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     if (!hwVerts && triCacheOn) {
         BuildCpuTriCache(sCpuTri, comb, use_alpha, use_fog, use_blend_color, use_grayscale, numInputs, usedTextures,
                          effective_tile, tex_width, tex_height, tex_width2, tex_height2, tm);
+        if (gNat.on > 0 && NativeTriState(comb, prg, sCpuTri, tm, tex_width, tex_height, is_rect)) {
+            sCpuTri.valid = false;
+            if (is_rect) v1->ngen = v2->ngen = v3->ngen = 0; // (a rectangle's corners are written over by the next one's)
+            NatEmit(v1, v2, v3);
+            sNatValid = !is_rect;
+            mHwFast = !is_rect;
+            return;
+        }
         EmitCpuTri(sCpuTri, v_arr, is_rect);
         mHwFast = !is_rect;   // the next triangle, with no state command between, takes the cached state
         return;
@@ -7822,6 +8011,7 @@ static void gfx_set_ucode_handler(UcodeHandlers ucode) {
 
 #ifdef LUS_XBOX
 static void gfx_step_impl();
+static void gfx_step();
 
 // the commands that leave the triangles' state as it was (Interpreter::mHwFast): the triangles, vertices,
 // display lists' calls and returns, matrices, syncs and no-ops; any other may set state
@@ -7889,6 +8079,152 @@ static int XboxOpKind(uint8_t opcode) {
     }
     return k;
 }
+
+#ifdef LUS_ARM
+// The display list, read by one loop: the commands that make up most of it (triangles, vertices, matrices, calls and returns, syncs) are done here,
+// the rest by their handlers, looked up once (gfx_step asked three tables for each command, and which of them keep the triangles' state).
+static void RunNativeList(Interpreter* g) {
+    enum : uint8_t { K_OTHER, K_TRI1, K_TRI2, K_VTX, K_MTX, K_DL, K_END, K_NOP, K_KEEPS, K_TELLS };
+    struct Op {
+        GfxOpcodeHandlerFunc f;
+        uint8_t k;
+    };
+    static Op sOps[8][256];
+    static bool sKnown[8];
+    F3DGfx* ret[64];
+    int depth = 0;
+    while (!g_exec_stack.cmd_stack.empty()) {
+        const uint32_t uc = ucode_handler_index < 8 ? ucode_handler_index : 7;
+        Op* ops = sOps[uc];
+        if (!sKnown[uc]) {
+            sKnown[uc] = true;
+            for (int i = 0; i < 256; i++) {
+                const int8_t op = (int8_t)i;
+                GfxOpcodeHandlerFunc h = nullptr;
+                if (otrHandlers.contains(op)) h = otrHandlers.at(op).second;
+                else if (rdpHandlers.contains(op)) h = rdpHandlers.at(op).second;
+                else if (uc < ucode_handlers.size() && ucode_handlers[uc]->contains(op)) h = ucode_handlers[uc]->at(op).second;
+                uint8_t k = K_OTHER;
+                if (h == gfx_tri1_handler_f3dex) k = K_TRI1;
+                else if (h == gfx_tri2_handler_f3dex) k = K_TRI2;
+                else if (h == gfx_vtx_handler_f3dex) k = K_VTX;
+                else if (h == gfx_mtx_handler_f3d) k = K_MTX;
+                else if (h == gfx_dl_handler_common) k = K_DL;
+                else if (h == gfx_end_dl_handler_common) k = K_END;
+                else if (h == gfx_stubbed_command_handler) k = K_NOP;
+                else if (h != nullptr) k = XboxOpKind((uint8_t)i) == 1 ? K_KEEPS : XboxOpKind((uint8_t)i) == 2 ? K_TELLS : K_OTHER;
+                if (op == F3DEX2_G_LOAD_UCODE) { h = nullptr; k = K_OTHER; }
+                ops[i] = { h, k };
+            }
+        }
+        gNat.cullFront = get_attr(CULL_FRONT);
+        gNat.cullBack = get_attr(CULL_BACK);
+        // from here `cmd` is the command being read, and ret[] the lists to go back to that were called here; what a handler sees is in
+        // g_exec_stack, whose top is set before it's called
+        F3DGfx* cmd = g_exec_stack.currCmd();
+        depth = 0;
+        for (;;) {
+            const uint32_t w0 = (uint32_t)cmd->words.w0;
+            const Op& op = ops[w0 >> 24];
+            switch (op.k) {
+                case K_TRI1:
+                    NatTri(g, C1(17, 7), C1(9, 7), C1(1, 7));
+                    cmd++;
+                    continue;
+                case K_TRI2:
+                    NatTri(g, C0(17, 7), C0(9, 7), C0(1, 7));
+                    NatTri(g, C1(17, 7), C1(9, 7), C1(1, 7));
+                    cmd++;
+                    continue;
+                case K_VTX:
+                    g->GfxSpVertex(C0(10, 6), C0(17, 7), (const F3DVtx*)g->SegAddr(cmd->words.w1));
+                    cmd++;
+                    continue;
+                case K_MTX:
+                    g->GfxSpMatrix(C0(16, 8), (const int32_t*)g->SegAddr(cmd->words.w1));
+                    cmd++;
+                    continue;
+                case K_NOP:
+                    cmd++;
+                    continue;
+                case K_DL: {
+                    F3DGfx* to = (F3DGfx*)g->SegAddr(cmd->words.w1);
+                    if (C0(16, 1) != 0) {
+                        cmd = to;
+                        continue;
+                    }
+                    if (to == nullptr) {
+                        cmd++;
+                        continue;
+                    }
+                    if (depth == 64) break; // (the exec stack goes deeper)
+                    ret[depth++] = cmd + 1;
+                    cmd = to;
+                    continue;
+                }
+                case K_END:
+                    g->mMarkerOn = false;
+                    if (depth > 0) {
+                        cmd = ret[--depth];
+                        continue;
+                    }
+                    break; // the exec stack's own list ends
+                default:
+                    break;
+            }
+            // a handler's command. It may change the exec stack (a call by hash, an end): the lists called here go onto it first
+            if (op.f != nullptr && (op.k == K_TELLS || op.k == K_KEEPS || op.k == K_OTHER)) {
+                const uint32_t gen = g->mHwStateGen;
+                const size_t size = g_exec_stack.cmd_stack.size();
+                g_exec_stack.currCmd() = cmd;
+                F3DGfx*& top = g_exec_stack.currCmd();
+                const bool stays = op.f(&top);
+                if (op.k == K_OTHER || (op.k == K_TELLS && g->mHwStateGen != gen)) g->mHwFast = false;
+                if (g_exec_stack.cmd_stack.size() == size) {
+                    cmd = g_exec_stack.currCmd();
+                    if (!stays) cmd++;
+                    continue;
+                }
+                if (g_exec_stack.cmd_stack.size() > size) {
+                    // it called a list: `top` is the caller, one below; it goes on after the command once that list ends
+                    if (!stays) ++top;
+                    F3DGfx* callee = g_exec_stack.currCmd();
+                    F3DGfx* back = top;
+                    g_exec_stack.ret();
+                    if (back == nullptr) { // (a jump: the entry that was ours went with it)
+                        g_exec_stack.cmd_stack.push(callee);
+                        cmd = callee;
+                        continue;
+                    }
+                    if (depth < 64) {
+                        ret[depth++] = back;
+                        cmd = callee;
+                        continue;
+                    }
+                    g_exec_stack.currCmd() = ret[0];
+                    for (int i = 1; i < depth; i++) g_exec_stack.cmd_stack.push(ret[i]);
+                    g_exec_stack.cmd_stack.push(back);
+                    g_exec_stack.cmd_stack.push(callee);
+                    break;
+                }
+                // (it ended the exec stack's list: nothing of ours is left on it)
+                if (depth > 0) {
+                    cmd = ret[--depth];
+                    g_exec_stack.cmd_stack.push(cmd);
+                    continue;
+                }
+                break;
+            }
+            // left: the end of the exec stack's list, a new microcode, an unknown command, or lists too deep. gfx_step does it, with the lists
+            // called here put onto the exec stack
+            g_exec_stack.currCmd() = depth > 0 ? ret[0] : cmd;
+            for (int i = 1; i <= depth; i++) g_exec_stack.cmd_stack.push(i < depth ? ret[i] : cmd);
+            gfx_step();
+            break;
+        }
+    }
+}
+#endif
 
 static void gfx_step() {
     uint8_t opcode = (uint8_t)(g_exec_stack.currCmd()->words.w0 >> 24);
@@ -8356,6 +8692,11 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
 
     auto dbg = mGfxDebugger;
     g_exec_stack.start((F3DGfx*)commands);
+#ifdef LUS_ARM
+    sNatValid = false;
+    for (LoadedVertex& v : mRsp->loaded_vertices) v.ngen = 0;
+    if (gNat.on > 0 && !dbg->IsDebugging()) RunNativeList(this);
+#endif
     while (!g_exec_stack.cmd_stack.empty()) {
         auto cmd = g_exec_stack.cmd_stack.top();
 
