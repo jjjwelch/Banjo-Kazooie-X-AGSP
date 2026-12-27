@@ -52,7 +52,8 @@ void NativeSetState(const NativeState& s);  // the triangles after this are draw
 void NativeSubmit();                        // make the draws noted so far
 void NativeRoom();                          // the buffer is full: submit, and go on in the same state
 
-// what a triangle's state asks of the program besides the combiner's own id: which inputs are the shade colour (bit j: input j's rgb, bit
-// 4+j: its alpha), and whether the fog's factor is the vertex's (bit 8). null: this combiner needs Fast3D's path
+// what a triangle's state asks of the program besides the combiner's own id: what each input is (NK_*, two bits for input j's rgb at 4 * j and
+// two for its alpha above them), and whether the fog's factor is the vertex's (NK_FOG). null: this combiner needs Fast3D's path
+enum : unsigned { NK_CONST = 0, NK_SHADE = 1, NK_ZERO = 2, NK_ONE = 3, NK_FOG = 1u << 16 };
 NativeProgram* NativeProgramFor(struct ShaderProgram* prg, unsigned kinds);
 } // namespace Fast

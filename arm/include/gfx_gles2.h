@@ -31,7 +31,7 @@ struct ShaderProgram {
     GLint lastTexF[2], lastTexW[2], lastTexH[2];
     CCFeatures cc;
     bool nativeOk;                  // the native path can draw it
-    struct { uint16_t kinds; NativeProgram* prg; } native[4];
+    struct { uint32_t kinds; NativeProgram* prg; } native[12];
     uint8_t numNative;
 };
 
@@ -120,6 +120,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     void PresentToScreen(uint32_t screenW, uint32_t screenH);
     NativeProgram* BuildNative(ShaderProgram* prg, unsigned kinds);
     void DrawNative();
+    bool ReadsTex(const NativeProgram* p, int unit) const { return p->uSt[unit] >= 0; }
     uint32_t CurTex(int unit) const { return mCurTexIds[unit]; }
     float TexW(uint32_t id) const { return id < mTextures.size() ? mTextures[id].width : 0; }
     float TexH(uint32_t id) const { return id < mTextures.size() ? mTextures[id].height : 0; }
@@ -127,8 +128,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     uint8_t TexMode(uint32_t id) const { return id < mTextures.size() ? mTextures[id].want : 0; }
 
   private:
-    std::string BuildShader(const CCFeatures& cc, bool vertex, const std::string* nativeDecl = nullptr,
-                            const std::string* nativeMain = nullptr);
+    std::string BuildShader(const CCFeatures& cc, bool vertex);
     void BindTex(int unit, GLuint id);
     void TexParams(int unit, GLuint id, uint8_t mode);
     void ApplyViewport(const int16_t vp[4], const int16_t sc[4]);

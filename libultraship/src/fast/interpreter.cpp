@@ -4208,10 +4208,16 @@ bool Interpreter::NativeTriState(ColorCombiner* comb, ShaderProgram* prg, const 
     unsigned kinds = 0;
     for (int j = 0; j < c.numInputs; j++) {
         if (c.in[0][j].kind == 2 || (c.useAlpha && c.in[1][j].kind == 2)) return false; // (a triangle's own distance)
-        if (c.in[0][j].kind == 1) kinds |= 1u << j;
-        if (c.useAlpha && c.in[1][j].kind == 1 && !(c.useFog && !c.useBlendColor)) kinds |= 16u << j;
+        // (the shade's alpha is 100% where the fog has taken its place)
+        const float *rgb = c.in[0][j].c, a = c.in[1][j].c[3];
+        const unsigned kr = c.in[0][j].kind == 1 ? NK_SHADE
+                            : rgb[0] == 0.0f && rgb[1] == 0.0f && rgb[2] == 0.0f ? NK_ZERO
+                            : rgb[0] == 1.0f && rgb[1] == 1.0f && rgb[2] == 1.0f ? NK_ONE : NK_CONST;
+        const unsigned ka = !c.useAlpha ? NK_ONE : c.in[1][j].kind == 1 ? (c.useFog && !c.useBlendColor ? NK_ONE : NK_SHADE)
+                            : a == 0.0f ? NK_ZERO : a == 1.0f ? NK_ONE : NK_CONST;
+        kinds |= (kr | ka << 2) << (4 * j);
     }
-    if (c.useFog && !c.useBlendColor) kinds |= 256;
+    if (c.useFog && !c.useBlendColor) kinds |= NK_FOG;
     if (c.zFrom01) return false;
     NativeProgram* p = NativeProgramFor(prg, kinds);
     if (p == nullptr) return false;
@@ -4222,7 +4228,7 @@ bool Interpreter::NativeTriState(ColorCombiner* comb, ShaderProgram* prg, const 
     GfxRenderingAPIGles2* api = static_cast<GfxRenderingAPIGles2*>(mRapi);
     const float add = (c.linear && !isRect) ? 0.5f : 0.0f;
     for (int t = 0; t < 2; t++) {
-        if (!c.used[t]) continue;
+        if (!c.used[t] || !api->ReadsTex(p, t)) continue;
         const CpuTriCache::Tex& x = c.tex[t];
         s.tex[t] = api->CurTex(t);
         s.texMode[t] = api->TexMode(s.tex[t]);
@@ -4243,18 +4249,11 @@ bool Interpreter::NativeTriState(ColorCombiner* comb, ShaderProgram* prg, const 
     s.blend = (mRenderingState.alpha_blend ? 1 : 0) | (c.invertY ? 2 : 0);
     api->WantedArea(s.vp, s.sc);
     for (int j = 0; j < c.numInputs; j++) {
-        if (c.in[0][j].kind == 0) {
-            s.in[j][0] = c.in[0][j].c[0];
-            s.in[j][1] = c.in[0][j].c[1];
-            s.in[j][2] = c.in[0][j].c[2];
-        }
-        if (c.useAlpha) {
-            // (the shade's alpha is 100% where the fog has taken its place)
-            s.in[j][3] = c.in[1][j].kind == 0 ? c.in[1][j].c[3] : (kinds >> (4 + j) & 1) ? 0.0f : 1.0f;
-        }
+        if ((kinds >> 4 * j & 3) == NK_CONST) memcpy(s.in[j], c.in[0][j].c, 12);
+        if ((kinds >> (4 * j + 2) & 3) == NK_CONST) s.in[j][3] = c.in[1][j].c[3];
     }
     if (c.useFog) memcpy(s.fog, c.fog, sizeof(s.fog));
-    if (kinds & 256) s.fog[3] = 0.0f;
+    if (kinds & NK_FOG) s.fog[3] = 0.0f;
     if (c.useGrayscale) memcpy(s.gray, c.gray, sizeof(s.gray));
     NativeSetState(s);
     return true;

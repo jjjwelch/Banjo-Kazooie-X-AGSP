@@ -168,8 +168,7 @@ static prism::ContextTypes* UpdateFloats(prism::ContextTypes*, prism::ContextTyp
     return nullptr;
 }
 
-std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex, const std::string* nativeDecl,
-                                              const std::string* nativeMain) {
+std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex) {
     prism::Processor processor;
     prism::ContextItems ctx = {
         { "VERTEX_SHADER", vertex },
@@ -215,9 +214,6 @@ std::string GfxRenderingAPIGles2::BuildShader(const CCFeatures& cc, bool vertex,
         { "opengles", true },
         { "texture", ArmCfgInt("shadertest", 0) == 1 ? "NOTEX" : "texture2D" },   // shadertest=1: no texture reads (a speed test only)
         { "vOutColor", "gl_FragColor" },
-        { "o_native", nativeDecl != nullptr },
-        { "native_decl", nativeDecl ? *nativeDecl : std::string() },
-        { "native_main", nativeMain ? *nativeMain : std::string() },
     };
     if (vertex) {
         ctx["GLSL_VERSION"] = std::string("#version 100\nprecision highp float;");
@@ -1279,11 +1275,20 @@ NativeDraw gNat = { nullptr, nullptr, 0, 0, 1, -1, 0, 0 };
 static GfxRenderingAPIGles2* sNatApi;
 struct NativeRecord {
     NativeState s;
-    uint32_t first;
+    uint32_t hash, count; // (count: its indices, once a later run went to it)
+    bool any;             // solid, tested against the depth and written to it: where it comes among the like doesn't show
 };
+// a run of triangles as the list gave them, and the draw they go to
+struct NativeRun {
+    uint32_t first, rec;
+};
+static std::vector<NativeRun> sNatRun;
+static std::vector<uint16_t> sNatOrder;
+static bool sNatMerged;
 static std::vector<NativeRecord> sNatRec;
 unsigned gArmNatSubmits, gArmNatDraws, gArmNatTris, gArmNatVerts;
 unsigned long long gArmNatNs;
+unsigned gArmNatCut[6];
 
 void NativeInit() {
     if (gNat.on >= 0) return;
@@ -1296,30 +1301,57 @@ void NativeInit() {
 }
 
 void NativeSetState(const NativeState& s) {
-    if (!sNatRec.empty()) {
-        NativeRecord& l = sNatRec.back();
-        if (memcmp(&l.s, &s, sizeof(s)) == 0) return;
-        if (l.first == gNat.ni) { // nothing drawn in it (every triangle culled)
-            l.s = s;
-            for (int u = 0; u < 2; u++) if (s.tex[u] < sNatApi->mTextures.size()) sNatApi->mTextures[s.tex[u]].usedGen = gNat.gen;
-            return;
+    auto used = [&s] {
+        for (int u = 0; u < 2; u++) if (s.tex[u] < sNatApi->mTextures.size()) sNatApi->mTextures[s.tex[u]].usedGen = gNat.gen;
+    };
+    uint32_t h = 2166136261u;
+    const uint32_t* w = (const uint32_t*)&s;
+    for (size_t i = 0; i < sizeof(s) / 4; i++) h = (h ^ w[i]) * 16777619u;
+    if (!sNatRun.empty()) {
+        const NativeRecord& l = sNatRec[sNatRun.back().rec];
+        if (l.hash == h && memcmp(&l.s, &s, sizeof(s)) == 0) return;
+        if (sNatRun.back().first == gNat.ni) { // nothing drawn in it (every triangle culled)
+            if (sNatRun.back().rec == sNatRec.size() - 1 && l.count == 0) sNatRec.pop_back();
+            sNatRun.pop_back();
         }
     }
-    sNatRec.push_back({ s, gNat.ni });
-    for (int u = 0; u < 2; u++) if (s.tex[u] < sNatApi->mTextures.size()) sNatApi->mTextures[s.tex[u]].usedGen = gNat.gen;
+    static const int sort = ArmCfgInt("sortdraws", 1);
+    const bool any = sort && (s.depth & 7) == 3 && !(s.blend & 1);
+    if (any) {
+        // the same draw earlier, with only draws of this kind since: its triangles go to it
+        for (size_t i = sNatRec.size(); i-- > 0 && sNatRec[i].any;) {
+            NativeRecord& r = sNatRec[i];
+            if (r.hash == h && memcmp(&r.s, &s, sizeof(s)) == 0) {
+                r.count = 1;
+                sNatRun.push_back({ gNat.ni, (uint32_t)i });
+                sNatMerged = true;
+                return;
+            }
+        }
+    }
+    if (!sNatRec.empty()) { // what cut the draw, for the log
+        const NativeState& l = sNatRec.back().s;
+        gArmNatCut[l.tex[0] != s.tex[0] || l.tex[1] != s.tex[1] ? 0 : l.prg != s.prg ? 1 : l.depth != s.depth || l.blend != s.blend ? 2
+                   : memcmp(l.vp, s.vp, 16) != 0 ? 3 : memcmp(l.st, s.st, 64) != 0 || memcmp(l.texMode, s.texMode, 2) != 0 ? 4 : 5]++;
+    }
+    sNatRun.push_back({ gNat.ni, (uint32_t)sNatRec.size() });
+    sNatRec.push_back({ s, h, 0, any });
+    used();
 }
 
 void NativeSubmit() {
     if (gNat.ni != 0) sNatApi->DrawNative();
     if (gNat.nv != 0 || !sNatRec.empty()) {
         sNatRec.clear();
+        sNatRun.clear();
+        sNatMerged = false;
         gNat.nv = gNat.ni = 0;
         gNat.gen++;
     }
 }
 
 void NativeRoom() {
-    const NativeState s = sNatRec.back().s;
+    const NativeState s = sNatRec[sNatRun.back().rec].s;
     NativeSubmit();
     NativeSetState(s);
 }
@@ -1328,55 +1360,137 @@ NativeProgram* NativeProgramFor(ShaderProgram* prg, unsigned kinds) {
     if (!prg->nativeOk) return nullptr;
     for (int i = 0; i < prg->numNative; i++)
         if (prg->native[i].kinds == kinds) return prg->native[i].prg;
-    if (prg->numNative >= 4) return nullptr;
+    if (prg->numNative >= 12) return nullptr;
     NativeProgram* n = sNatApi->BuildNative(prg, kinds);
-    prg->native[prg->numNative].kinds = (uint16_t)kinds;
+    prg->native[prg->numNative].kinds = kinds;
     prg->native[prg->numNative++].prg = n;
     return n;
 }
 
+// The native path's pixel shader, written out from the combiner's own formula, (a - b) * c + d a cycle, with what is known to be 0 or 1 folded
+// away: the game's usual material, two cycles that mix a constant into the texture by a constant 1 and multiply by the shade, comes to
+// texture * colour, which the Mali does in one instruction. Fast3D's shader did all of it for every pixel.
+namespace {
+struct Val {
+    std::string s;
+    int k; // 0 or 1: that, whatever the pixel; -1: s
+};
+Val Mul(const Val& a, const Val& b) {
+    if (a.k == 0 || b.k == 0) return { "", 0 };
+    if (a.k == 1) return b;
+    if (b.k == 1) return a;
+    return { a.s + " * " + b.s, -1 };
+}
+std::string Text(const Val& v, bool rgb) { return v.k >= 0 ? (rgb ? (v.k ? "vec3(1.0)" : "vec3(0.0)") : (v.k ? "1.0" : "0.0")) : v.s; }
+bool Same(const Val& a, const Val& b) { return a.k == b.k && (a.k >= 0 || a.s == b.s); }
+// `over`: it can leave 0..1
+Val Cycle(const Val& a, const Val& b, const Val& c, const Val& d, bool rgb, bool& over) {
+    if (c.k == 0 || Same(a, b)) return d;
+    if (Same(b, d)) { // from b to a, by c
+        if (c.k == 1) return a;
+        if (b.k == 0) return Mul(a, c);
+        return { "mix(" + Text(b, rgb) + ", " + Text(a, rgb) + ", " + Text(c, false) + ")", -1 };
+    }
+    if (b.k == 0) {
+        const Val m = Mul(a, c);
+        if (d.k == 0 || m.k == 0) return d.k == 0 ? m : d;
+        over = true;
+        return { "(" + Text(m, rgb) + " + " + Text(d, rgb) + ")", -1 };
+    }
+    over = true;
+    std::string t = "(" + Text(a, rgb) + " - " + Text(b, rgb) + ")";
+    if (c.k != 1) t += " * " + Text(c, false);
+    if (d.k != 0) t += " + " + Text(d, rgb);
+    return { "(" + t + ")", -1 };
+}
+} // namespace
+
 NativeProgram* GfxRenderingAPIGles2::BuildNative(ShaderProgram* sp, unsigned kinds) {
     const CCFeatures& cc = sp->cc;
     const uint64_t t0 = ArmNowMs();
-    std::string vs = "#version 100\nprecision highp float;\nattribute vec4 aPos;\nattribute vec2 aUv;\nattribute vec4 aCol;\nuniform float uY;\n";
-    std::string vm = "void main() {\n gl_Position = vec4(aPos.x, aPos.y * uY, aPos.zw);\n";
-    std::string decl, body;
-    bool shade = false;
-    for (int t = 0; t < 2; t++) {
-        if (!cc.usedTextures[t]) continue;
-        const std::string n = std::to_string(t);
-        vs += "uniform vec4 uSt" + n + ";\nvarying vec2 vTexCoord" + n + ";\n";
-        vm += " vTexCoord" + n + " = aUv * uSt" + n + ".xy + uSt" + n + ".zw;\n";
-        if (cc.clamp[t][0] || cc.clamp[t][1]) decl += "uniform vec4 uCl" + n + ";\n";
-    }
-    for (int j = 0; j < cc.numInputs; j++) {
-        const std::string n = std::to_string(j + 1);
-        const bool rgb = kinds >> j & 1, a = kinds >> (4 + j) & 1;
-        shade |= rgb || (a && cc.opt_alpha);
-        if (cc.opt_alpha) {
-            if (!rgb || !a) decl += "uniform vec4 uIn" + n + ";\n";
-            body += "vec4 vInput" + n + " = " + (rgb && a ? "vCol" : rgb ? "vec4(vCol.rgb, uIn" + n + ".a)" : a ? "vec4(uIn" + n + ".rgb, vCol.a)" : "uIn" + n) + ";\n";
-        } else {
-            if (!rgb) decl += "uniform vec4 uIn" + n + ";\n";
-            body += "vec3 vInput" + n + " = " + (rgb ? "vCol.rgb" : "uIn" + n + ".rgb") + ";\n";
+    auto kind = [kinds](int input, bool alpha) { return kinds >> (4 * input + (alpha ? 2 : 0)) & 3; };
+    // an operand. `mul`: it is the multiplier, where a single number will do for the three colours
+    auto item = [&](int it, bool alpha, bool first, bool mul) -> Val {
+        const char *t = first ? "t0" : "t1", *o = first ? "t1" : "t0"; // (the second cycle sees them the other way round)
+        auto one = [&](const std::string& x) -> Val { return { alpha || mul ? x : "vec3(" + x + ")", -1 }; };
+        switch (it) {
+            case SHADER_1: return { "", 1 };
+            case SHADER_INPUT_1: case SHADER_INPUT_2: case SHADER_INPUT_3: case SHADER_INPUT_4: {
+                const int j = it - SHADER_INPUT_1;
+                const unsigned k = kind(j, alpha);
+                if (k == NK_ZERO) return { "", 0 };
+                if (k == NK_ONE) return { "", 1 };
+                if (k == NK_SHADE) return { alpha ? "vCol.a" : "vCol.rgb", -1 };
+                return { "uIn" + std::to_string(j + 1) + (alpha ? ".a" : ".rgb"), -1 };
+            }
+            case SHADER_TEXEL0: return { std::string(t) + (alpha ? ".a" : ".rgb"), -1 };
+            case SHADER_TEXEL1: return { std::string(o) + (alpha ? ".a" : ".rgb"), -1 };
+            case SHADER_TEXEL0A: return one(std::string(t) + ".a");
+            case SHADER_TEXEL1A: return one(std::string(o) + ".a");
+            case SHADER_COMBINED: return { alpha ? "a" : "r", -1 };
+            default: return { "", 0 };
+        }
+    };
+    bool overC = false, overA = false;
+    std::string body;
+    Val r = { "", 0 }, a = { "", 1 };
+    for (int c = 0; c < (cc.opt_2cyc ? 2 : 1); c++) {
+        const Val lastR = r, lastA = a;
+        auto get = [&](bool alpha, int i) -> Val {
+            const int it = cc.c[c][alpha][i];
+            if (it == SHADER_COMBINED) return alpha ? lastA : lastR;
+            return item(it, alpha, c == 0, i == 2);
+        };
+        const Val nr = Cycle(get(false, 0), get(false, 1), get(false, 2), get(false, 3), true, overC);
+        const Val na = cc.opt_alpha ? Cycle(get(true, 0), get(true, 1), get(true, 2), get(true, 3), false, overA) : Val{ "", 1 };
+        r = nr;
+        a = na;
+        if (c == 0 && cc.opt_2cyc) { // (named, when the second cycle has more than one use for it)
+            if (r.k < 0 && r.s.size() > 12) { body += " vec3 r1 = " + r.s + ";\n"; r.s = "r1"; }
+            if (a.k < 0 && a.s.size() > 12) { body += " float a1 = " + a.s + ";\n"; a.s = "a1"; }
         }
     }
-    if (cc.opt_fog) {
-        decl += "uniform vec4 uFog;\n";
-        body += kinds & 256 ? "vec4 vFog = vec4(uFog.rgb, vCol.a);\n" : "vec4 vFog = uFog;\n";
-        shade |= (kinds & 256) != 0;
+    body += " vec3 r = " + Text(r, true) + ";\n float a = " + Text(a, false) + ";\n";
+    if (overC) body += " r = clamp(r, 0.0, 1.0);\n";
+    if (overA) body += " a = clamp(a, 0.0, 1.0);\n";
+    if (cc.opt_fog) body += kinds & NK_FOG ? " r = mix(r, uFog.rgb, vCol.a);\n" : " r = mix(r, uFog.rgb, uFog.a);\n";
+    if (cc.opt_alpha && cc.opt_texture_edge) body += " if (a > 0.19) a = 1.0; else discard;\n";
+    if (cc.opt_grayscale) body += " r = mix(r, uGray.rgb * ((r.r + r.g + r.b) / 3.0), uGray.a);\n";
+    if (cc.opt_alpha && cc.opt_alpha_threshold) body += " if (a < 8.0 / 256.0) discard;\n";
+    if (cc.opt_alpha && cc.opt_invisible) body += " a = 0.0;\n";
+    body += cc.opt_alpha ? " gl_FragColor = vec4(r, a);\n" : " gl_FragColor = vec4(r, 1.0);\n";
+
+    std::string vs = "#version 100\nprecision highp float;\nattribute vec4 aPos;\nattribute vec2 aUv;\nattribute vec4 aCol;\nuniform float uY;\n";
+    std::string vm = "void main() {\n gl_Position = vec4(aPos.x, aPos.y * uY, aPos.zw);\n";
+    std::string fs = "#version 100\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
+    std::string reads;
+    auto has = [&body](const char* w) { return body.find(w) != std::string::npos; };
+    for (int t = 0; t < 2; t++) {
+        const std::string n = std::to_string(t);
+        if (!has(("t" + n + ".").c_str())) continue; // (Fast3D's shader reads a texture whose colour then goes nowhere)
+        vs += "uniform vec4 uSt" + n + ";\nvarying vec2 vUv" + n + ";\n";
+        vm += " vUv" + n + " = aUv * uSt" + n + ".xy + uSt" + n + ".zw;\n";
+        fs += "uniform sampler2D uTex" + n + ";\nvarying vec2 vUv" + n + ";\n";
+        if (cc.clamp[t][0] || cc.clamp[t][1]) {
+            fs += "uniform vec4 uCl" + n + ";\n";
+            reads += " vec4 t" + n + " = texture2D(uTex" + n + ", clamp(vUv" + n + ", uCl" + n + ".xy, uCl" + n + ".zw));\n";
+        } else {
+            reads += " vec4 t" + n + " = texture2D(uTex" + n + ", vUv" + n + ");\n";
+        }
     }
-    if (cc.opt_grayscale) {
-        decl += "uniform vec4 uGray;\n";
-        body += "vec4 vGrayscaleColor = uGray;\n";
+    for (int j = 1; j <= 4; j++) {
+        const std::string n = "uIn" + std::to_string(j);
+        if (has((n + ".").c_str())) fs += "uniform vec4 " + n + ";\n";
     }
-    if (shade) {
+    if (cc.opt_fog) fs += "uniform vec4 uFog;\n";
+    if (cc.opt_grayscale) fs += "uniform vec4 uGray;\n";
+    if (has("vCol")) {
         vs += "varying vec4 vCol;\n";
         vm += " vCol = aCol;\n";
-        decl += "varying vec4 vCol;\n";
+        fs += "varying vec4 vCol;\n";
     }
     vs += vm + "}\n";
-    const std::string fs = BuildShader(cc, false, &decl, &body);
+    fs += "void main() {\n" + reads + body + "}\n";
     const GLuint v = Compile(GL_VERTEX_SHADER, vs, "native vertex"), f = Compile(GL_FRAGMENT_SHADER, fs, "native fragment");
     const GLuint p = glCreateProgram();
     glAttachShader(p, v);
@@ -1429,10 +1543,29 @@ void GfxRenderingAPIGles2::DrawNative() {
     static unsigned next;
     if (!vb[0]) { glGenBuffers(8, vb); glGenBuffers(8, ib); }
     const unsigned k = next++ & 7;
+    // each draw's indices, its runs one after the other (as they are when no run went to an earlier draw)
+    const uint16_t* idx = gNat.idx;
+    const size_t runs = sNatRun.size();
+    auto runEnd = [&](size_t i) { return i + 1 < runs ? sNatRun[i + 1].first : gNat.ni; };
+    for (NativeRecord& r : sNatRec) r.count = 0;
+    for (size_t i = 0; i < runs; i++) sNatRec[sNatRun[i].rec].count += runEnd(i) - sNatRun[i].first;
+    if (sNatMerged) {
+        static std::vector<uint32_t> at;
+        at.resize(sNatRec.size());
+        uint32_t n = 0;
+        for (size_t i = 0; i < sNatRec.size(); i++) { at[i] = n; n += sNatRec[i].count; }
+        if (sNatOrder.size() < gNat.ni) sNatOrder.resize(gNat.ni);
+        for (size_t i = 0; i < runs; i++) {
+            const uint32_t c = runEnd(i) - sNatRun[i].first;
+            memcpy(&sNatOrder[at[sNatRun[i].rec]], &gNat.idx[sNatRun[i].first], c * 2);
+            at[sNatRun[i].rec] += c;
+        }
+        idx = sNatOrder.data();
+    }
     glBindBuffer(GL_ARRAY_BUFFER, vb[k]);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(gNat.nv * sizeof(NativeVtx)), gNat.verts, GL_STREAM_DRAW);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib[k]);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(gNat.ni * 2), gNat.idx, GL_STREAM_DRAW);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(gNat.ni * 2), idx, GL_STREAM_DRAW);
     SetAttribs(7);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(NativeVtx), (const void*)offsetof(NativeVtx, x));
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(NativeVtx), (const void*)offsetof(NativeVtx, u));
@@ -1444,11 +1577,15 @@ void GfxRenderingAPIGles2::DrawNative() {
             glUniform4fv(loc, 1, want);
         }
     };
-    const size_t n = sNatRec.size();
-    for (size_t i = 0; i < n; i++) {
-        const NativeRecord& r = sNatRec[i];
-        const uint32_t end = i + 1 < n ? sNatRec[i + 1].first : gNat.ni;
-        if (end == r.first) continue;
+    static const char* dump = getenv("BK_DRAWDUMP"); // for tests: this submit's draws, listed
+    static int submits;
+    if (dump && ++submits == atoi(dump))
+        for (const NativeRecord& r : sNatRec)
+            ArmLog("draw: %3u tris prg %p tex %u(%dx%d mode %x) %u depth %x blend %x any %d st %.4f %.4f %.4f %.4f in %.2f %.2f %.2f %.2f / %.2f %.2f %.2f %.2f\n", r.count / 3, (void*)r.s.prg, r.s.tex[0], mTextures[r.s.tex[0]].width,
+                   mTextures[r.s.tex[0]].height, r.s.texMode[0], r.s.tex[1], r.s.depth, r.s.blend, r.any, r.s.st[0][0], r.s.st[0][1], r.s.st[0][2], r.s.st[0][3], r.s.in[0][0], r.s.in[0][1], r.s.in[0][2], r.s.in[0][3], r.s.in[1][0], r.s.in[1][1], r.s.in[1][2], r.s.in[1][3]);
+    uint32_t first = 0;
+    for (const NativeRecord& r : sNatRec) {
+        if (r.count == 0) continue;
         const NativeState& s = r.s;
         NativeProgram* p = s.prg;
         if (p != cur) {
@@ -1475,7 +1612,8 @@ void GfxRenderingAPIGles2::DrawNative() {
         ApplyViewport(s.vp, s.sc);
         ApplyBlend(s.blend & 1);
         ApplyDepth(s.depth & 1, s.depth & 2, s.depth & 4);
-        glDrawElements(GL_TRIANGLES, (GLsizei)(end - r.first), GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(r.first * 2));
+        glDrawElements(GL_TRIANGLES, (GLsizei)r.count, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(first * 2));
+        first += r.count;
         gArmNatDraws++;
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0);

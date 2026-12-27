@@ -132,6 +132,8 @@ extern "C" void ArmProfTick(void);
 extern unsigned long long gArmGlTexNs, gArmGlDrawNs, gArmGlTexBytes;
 extern unsigned gArmGlTexN, gArmGlDrawN;
 extern unsigned long long gArmGlVertIn, gArmGlVertOut;
+extern unsigned gArmNatSubmits, gArmNatDraws, gArmNatTris, gArmNatVerts, gArmNatCut[6];
+extern unsigned long long gArmNatNs;
 void GfxWindowBackendArm::SwapBuffersBegin() {
     ArmProfTick();
     ArmPerfTick();
@@ -218,6 +220,11 @@ void GfxWindowBackendArm::SwapBuffersBegin() {
             gArmFillFar = gArmFillNoDepth = 0;
             gArmFillArea = gArmFillMaxTri = gArmFillBigArea = 0; gArmFillBig = gArmFillTris = gArmFillOtherFb = 0;
         }
+        ArmLog("video: native path per frame: %.1f draws (%.1f times), %.0f triangles, %.0f vertices, %.2f ms in the driver; a new draw for: texture %.1f, program %.1f, depth or blend %.1f, area %.1f, coordinates %.1f, colours %.1f\n",
+               (double)gArmNatDraws / sN, (double)gArmNatSubmits / sN, (double)gArmNatTris / sN, (double)gArmNatVerts / sN, gArmNatNs / 1e6 / sN,
+               (double)gArmNatCut[0] / sN, (double)gArmNatCut[1] / sN, (double)gArmNatCut[2] / sN, (double)gArmNatCut[3] / sN, (double)gArmNatCut[4] / sN, (double)gArmNatCut[5] / sN);
+        gArmNatSubmits = gArmNatDraws = gArmNatTris = gArmNatVerts = 0; gArmNatNs = 0;
+        for (unsigned& c : gArmNatCut) c = 0;
         gArmGlVertIn = gArmGlVertOut = 0;
         gArmGlTexNs = gArmGlDrawNs = gArmGlTexBytes = 0; gArmGlTexN = gArmGlDrawN = 0;
         if (experiment && gArmExpPhase < 3) gArmExpPhase++;
