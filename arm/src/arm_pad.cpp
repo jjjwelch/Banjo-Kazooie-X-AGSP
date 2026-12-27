@@ -88,6 +88,8 @@ extern "C" {
 extern volatile int gArmFreeCam;
 volatile float gArmCamStick[2]; // the free camera's stick, -1..1, Y up
 volatile int gArmSelTap;        // counts taps of Select: the camera menu
+volatile int gArmTrot, gArmBarge; // L1 and R1: Talon Trot while held, Beak Barge (core2/ba/bakey.c)
+volatile int gArmBargeIsR = 1;    // the game: R1 is R now (flying, swimming)
 int getGameMode(void);
 int bs_getState(void);
 int LusArm_OnJigsawPodium(void);
@@ -122,7 +124,7 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
         int x, y;
         src_stick(s, m->stick, &x, &y);
         // the console's own pad has no list for Select by itself (Select + stick is its C buttons)
-        const bool selDown = (mine & PM_SEL) || (s->kind == K_CONSOLE && m->act[NACT - 1].n == 0 && tok_down(s, "j7"));
+        const bool selDown = (mine & PM_SEL) || (s->kind == K_CONSOLE && m->act[ACT_SEL].n == 0 && tok_down(s, "j7"));
         const unsigned dirs = PM_DU | PM_DD | PM_DL | PM_DR;
         if (selDown) {
             sel = 1;
@@ -160,6 +162,9 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
     if (act & PM_Z) b |= N_Z;
     if (act & PM_L) b |= N_L;
     if (act & PM_R) b |= N_R;
+    gArmTrot = (act & PM_TROT) != 0;
+    gArmBarge = (act & PM_BARGE) && !gArmBargeIsR;
+    if ((act & PM_BARGE) && gArmBargeIsR) b |= N_R;
     if (act & PM_START) { b |= N_START; gArmStartHint = 45; }   // the picture behind the pause menu is kept while this counts down
     if (act & PM_CU) b |= N_CU;
     if (act & PM_CD) b |= N_CD;

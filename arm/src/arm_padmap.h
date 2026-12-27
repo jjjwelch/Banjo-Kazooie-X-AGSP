@@ -35,12 +35,14 @@ typedef struct { Chord c[MAXSRCS]; int n; } SrcList;
 typedef struct { int stick, stick2; SrcList act[20]; } Map;
 
 enum { PM_A = 1, PM_B = 2, PM_Z = 4, PM_L = 8, PM_R = 16, PM_START = 32, PM_CU = 64, PM_CD = 128, PM_CL = 256, PM_CR = 512,
-       PM_DU = 1024, PM_DD = 2048, PM_DL = 4096, PM_DR = 8192, PM_SEL = 16384 };
+       PM_DU = 1024, PM_DD = 2048, PM_DL = 4096, PM_DR = 8192, PM_SEL = 16384, PM_TROT = 32768, PM_BARGE = 65536 };
 static const struct { const char *name; unsigned mask; } sActs[] = {
     {"a", PM_A}, {"b", PM_B}, {"z", PM_Z}, {"l", PM_L}, {"r", PM_R}, {"start", PM_START},
     {"cu", PM_CU}, {"cd", PM_CD}, {"cl", PM_CL}, {"cr", PM_CR},
     {"du", PM_DU}, {"dd", PM_DD}, {"dl", PM_DL}, {"dr", PM_DR}, {"sel", PM_SEL},
+    {"trot", PM_TROT}, {"barge", PM_BARGE},     /* Banjo-Kazooie: Talon Trot while held, Beak Barge */
 };
+#define ACT_SEL 14
 #define NACT ((int)(sizeof(sActs) / sizeof(sActs[0])))
 static Map sMap[3];
 static int sMapsLoaded;

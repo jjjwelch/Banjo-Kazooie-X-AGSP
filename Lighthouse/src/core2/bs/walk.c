@@ -1,6 +1,11 @@
 #include <ultra64.h>
 #include "functions.h"
 #include "variables.h"
+#ifdef LUS_ARM
+s32 armMoves_next(s32 next); /* ba/bakey.c: L1, R1 */
+#else
+#define armMoves_next(x) (x)
+#endif
 #include "animation.h"
 #include "core2/ba/anim.h"
 #include "core2/ba/physics.h"
@@ -170,6 +175,7 @@ void bswalk_creep_update(void){
 
     if(bakey_held(BUTTON_Z))
         next_state = BS_7_CROUCH;
+    next_state = armMoves_next(next_state);
 
     next_state = func_802B6F20(next_state);
 
@@ -243,6 +249,7 @@ void bswalk_slow_upate(void){
 
     if(bakey_held(BUTTON_Z))
         next_state = BS_7_CROUCH;
+    next_state = armMoves_next(next_state);
 
     next_state = func_802B6F20(next_state);
 
@@ -319,6 +326,7 @@ void bswalk_update(void){
 
     if(bakey_held(BUTTON_Z))
         next_state = BS_7_CROUCH;
+    next_state = armMoves_next(next_state);
 
     next_state = func_802B6F20(next_state);
 
@@ -419,6 +427,7 @@ void bswalk_fast_update(void){
 
     if(bakey_held(BUTTON_Z))
         next_state = BS_7_CROUCH;
+    next_state = armMoves_next(next_state);
 
     next_state = func_802B6F20(next_state);
 
@@ -468,6 +477,7 @@ void bswalk_mud_update(void){
 
     if(bakey_held(BUTTON_Z))
         next_state = BS_7_CROUCH;
+    next_state = armMoves_next(next_state);
 
     next_state = func_802B6F20(next_state);
 

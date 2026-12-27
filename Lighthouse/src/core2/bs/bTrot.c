@@ -28,6 +28,15 @@ f32 D_80364AC0 = -1200.0f;
 f32 D_8037D3A0;
 u8  D_8037D3A4;
 
+#ifdef LUS_ARM
+bool armMoves_trotHeld(void); /* ba/bakey.c */
+bool armMoves_bargePressed(void);
+/* R1 goes from the trot into the barge (not while the Turbo Trainers are on: leaving the trot ends them) */
+#define TROT_BARGE(next) if (armMoves_bargePressed() && !stateTimer_isActive(STATE_TIMER_3_TURBO_TALON)) next = BS_13_BBARGE
+#else
+#define TROT_BARGE(next)
+#endif
+
 void func_802A87C0(void){
     if(stateTimer_isActive(STATE_TIMER_3_TURBO_TALON))
         func_8029C3E8(10.0f, 50.0f);
@@ -159,6 +168,9 @@ int func_802A8C60(void){
     if(stateTimer_isActive(STATE_TIMER_3_TURBO_TALON))
         return 0;
 
+#ifdef LUS_ARM
+    if (armMoves_trotHeld()) return 0; /* L1 keeps it up */
+#endif
     return bakey_released(BUTTON_Z);
 }
 
@@ -200,6 +212,8 @@ enum bs_e func_802A8D84(enum bs_e arg0){
 
     if(func_802A8C60())
         arg0 = BS_17_BTROT_EXIT;
+
+    TROT_BARGE(arg0);
 
     if(bakey_pressed(BUTTON_A))
         arg0 = func_802A8D34(arg0);
@@ -323,6 +337,8 @@ void bsbtrot_walk_update(void){
 
     if(func_802A8C60())
         sp1C = BS_17_BTROT_EXIT;
+
+    TROT_BARGE(sp1C);
 
     if(bakey_pressed(BUTTON_A))
         sp1C = func_802A8D34(sp1C);
@@ -491,6 +507,8 @@ void bsbtrot_exit_update(void){
     enum bs_e sp1C = 0;
     if(anctrl_isStopped(baanim_getAnimCtrlPtr()))
         sp1C = BS_1_IDLE;
+
+    TROT_BARGE(sp1C);
 
     bs_setState(sp1C);
 }

@@ -90,7 +90,12 @@ void bsbarge_update(void){
     
     sp24 = 0;
     plyrMvmnt = baanim_getAnimCtrlPtr();
+#ifdef LUS_ARM
+    extern bool armMoves_bargeHeld(void); /* (held: the long barge, as B is) */
+    if(bakey_released(BUTTON_B) && !armMoves_bargeHeld())
+#else
     if(bakey_released(BUTTON_B))
+#endif
         baflag_set(BA_FLAG_A);
     switch(D_8037D2A5){
         case 0:

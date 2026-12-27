@@ -1,6 +1,11 @@
 #include <ultra64.h>
 #include "functions.h"
 #include "variables.h"
+#ifdef LUS_ARM
+s32 armMoves_next(s32 next); /* ba/bakey.c: L1, R1 */
+#else
+#define armMoves_next(x) (x)
+#endif
 #include "bsint.h"
 #include "core2/statetimer.h"
 #include "core2/ba/physics.h"
@@ -66,6 +71,7 @@ s32 func_802B488C(s32 arg0){
     }
     if(bakey_held(BUTTON_Z))
         retVal = BS_7_CROUCH;
+    retVal = armMoves_next(retVal);
 
     if(bakey_pressed(BUTTON_B) && can_claw())
         retVal = BS_6_CLAW;

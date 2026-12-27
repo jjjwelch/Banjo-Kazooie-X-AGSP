@@ -605,6 +605,15 @@ static void armTestWarp(void) {
     if (!init) { init = 1; w = getenv("BK_WARP"); }
     const int tick = ++gArmTestTick;
     if (w == NULL) return;
+    { /* BK_MOVES=1: every move learned, and what Banjo does on stderr */
+        static int moves = -1, st = -1;
+        extern void ability_setAllLearned(u32);
+        if (moves < 0) moves = getenv("BK_MOVES") != NULL;
+        if (moves) {
+            if (tick % 30 == 5) ability_setAllLearned(0xFFFFFu);
+            if (bs_getState() != st) { st = bs_getState(); fprintf(stderr, "bs: tick %d state 0x%X\n", tick, st); }
+        }
+    }
     const char* p = w;
     while (p && *p) {
         char* e;

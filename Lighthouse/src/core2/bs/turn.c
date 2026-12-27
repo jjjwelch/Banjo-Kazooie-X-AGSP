@@ -1,6 +1,11 @@
 #include <ultra64.h>
 #include "functions.h"
 #include "variables.h"
+#ifdef LUS_ARM
+s32 armMoves_next(s32 next); /* ba/bakey.c: L1, R1 */
+#else
+#define armMoves_next(x) (x)
+#endif
 #include "core2/ba/anim.h"
 #include "core2/ba/physics.h"
 
@@ -55,6 +60,7 @@ void bsturn_update(void){
 
     if(bakey_held(BUTTON_Z))
         sp2C = BS_7_CROUCH;
+    sp2C = armMoves_next(sp2C);
 
     if(bakey_pressed(BUTTON_B))
         sp2C = BS_6_CLAW;

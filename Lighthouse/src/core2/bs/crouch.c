@@ -207,5 +207,8 @@ enum bs_e func_802ADCD4(enum bs_e arg0){
 
 
     }
+#ifdef LUS_ARM
+    { extern s32 armMoves_next(s32); arg0 = armMoves_next(arg0); }
+#endif
     return arg0;
 }
