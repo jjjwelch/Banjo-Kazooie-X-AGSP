@@ -9,6 +9,7 @@
 #include <SDL2/SDL_syswm.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <string.h>
@@ -88,9 +89,10 @@ static void ExitLog(uint64_t t0, const char* fmt, ...) {
     if (sExitLog >= 0) { ssize_t w = write(sExitLog, b, n); (void)w; }
 }
 
-// the RetroArch processes there are, with their state (R running, S sleeping, D in the kernel, Z gone)
-static void Frontends(char* out, size_t size) {
+// the RetroArch processes there are, with their state (R running, S sleeping, D in the kernel, Z gone); the first one's number
+static int Frontends(char* out, size_t size) {
     size_t n = 0;
+    int first = 0;
     out[0] = 0;
     if (DIR* d = opendir("/proc")) {
         while (struct dirent* e = readdir(d)) {
@@ -98,9 +100,11 @@ static void Frontends(char* out, size_t size) {
             if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
             snprintf(p, sizeof(p), "/proc/%.12s/stat", e->d_name);
             if (FILE* f = fopen(p, "r")) {
-                if (fgets(line, sizeof(line), f) && strstr(line, "retroarch")) {
+                if (fgets(line, sizeof(line), f) && strstr(line, "(retroarch)")) {
                     const char* st = strrchr(line, ')');
-                    if (n < size) n += snprintf(out + n, size - n, " %.12s(%c)", e->d_name, st && st[1] ? st[2] : '?');
+                    const char state = st && st[1] ? st[2] : '?';
+                    if (n < size) n += snprintf(out + n, size - n, " %.12s(%c)", e->d_name, state);
+                    if (!first && state != 'Z') first = atoi(e->d_name);
                 }
                 fclose(f);
             }
@@ -108,6 +112,7 @@ static void Frontends(char* out, size_t size) {
         closedir(d);
     }
     if (n == 0) snprintf(out, size, " none");
+    return first;
 }
 
 static void HoldScreen() {
@@ -162,29 +167,41 @@ extern "C" int ArmHoldScreen(int argc, char** argv) {
     if (chdir("/") != 0) return 1;
     setsid();
     ExitLog(t0, "holding the screen: crtc %u, buffer %u\n", crtc, fb);
-    for (int i = 0; i < 400; i++) { // 20 s at most
+    // The console's launcher starts RetroArch as soon as the game is gone. It has the screen once a buffer that isn't ours is shown; if it
+    // runs for 15 s without that, it hangs in its start, and is stopped: the launcher starts it again.
+    int good = 0, waited = 0, stopped = 0;
+    unsigned shown = fb;
+    int mode = 1;
+    for (int i = 0; i < 1200 && good < 60; i++) { // (50 ms each: a minute at most, 3 s once all is well)
         struct drm_mode_crtc c;
-        const int r = GetCrtc(fd, crtc, &c);
-        if (r != 0 || c.fb_id != fb) {
-            ExitLog(t0, "%s: buffer %u, mode %s %ux%u\n", r ? "the display can't be asked" : "another program has the screen", c.fb_id,
-                    c.mode_valid ? "on" : "OFF", c.mode.hdisplay, c.mode.vdisplay);
+        if (GetCrtc(fd, crtc, &c) != 0) {
+            ExitLog(t0, "the display can't be asked\n");
             break;
         }
+        const bool taken = c.mode_valid && c.fb_id != 0 && c.fb_id != fb;
+        if ((c.fb_id != fb) != (shown != fb) || (c.fb_id != 0) != (shown != 0) || (c.mode_valid != 0) != mode)
+            ExitLog(t0, "screen: buffer %u%s, mode %s %ux%u\n", c.fb_id, c.fb_id == fb ? " (the game's)" : "", c.mode_valid ? "on" : "OFF", c.mode.hdisplay, c.mode.vdisplay);
+        shown = c.fb_id;
+        mode = c.mode_valid != 0;
+        good = taken ? good + 1 : 0;
         if (i % 10 == 0) {
-            Frontends(who, sizeof(who));
-            if (strcmp(who, last) != 0) { ExitLog(t0, "RetroArch:%s\n", who); strcpy(last, who); }
+            const int ra = Frontends(who, sizeof(who));
+            if (strcmp(who, last) != 0) {
+                ExitLog(t0, "RetroArch:%s\n", who);
+                strcpy(last, who);
+                waited = 0;
+            }
+            waited = ra && !taken ? waited + 1 : 0;
+            if (waited >= 30 && stopped < 2) {
+                stopped++;
+                waited = 0;
+                ExitLog(t0, "RetroArch %d shows nothing after 15 s: stopped, the launcher starts it again\n", ra);
+                kill(ra, SIGKILL);
+            }
         }
-        if (i == 399) ExitLog(t0, "nobody took the screen in 20 s; let go\n");
         usleep(50000);
     }
-    usleep(200000);
-    // then what the screen does without us
-    for (int i = 0; i < 3; i++) {
-        struct drm_mode_crtc c;
-        usleep(1000000);
-        Frontends(who, sizeof(who));
-        if (GetCrtc(fd, crtc, &c) == 0) ExitLog(t0, "screen: buffer %u, mode %s; RetroArch:%s\n", c.fb_id, c.mode_valid ? "on" : "OFF", who);
-    }
+    ExitLog(t0, good >= 60 ? "RetroArch has the screen\n" : "gave up waiting\n");
     return 0;
 }
 
