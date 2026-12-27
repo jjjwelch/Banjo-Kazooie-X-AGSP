@@ -2892,6 +2892,11 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement) {
 #else
             mRapi->SelectTextureFb(fbIt->second);
 #endif
+#ifdef LUS_ARM
+            // (no cached texture is bound now: going back to the one before must end the batch. The jigsaw pieces of the map
+            // change came out gold, their faces drawn with their sides' texture)
+            mRenderingState.mTextures[i] = nullptr;
+#endif
             mRdp->textures_changed[i] = false;
             return;
         }

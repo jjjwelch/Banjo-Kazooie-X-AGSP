@@ -598,12 +598,13 @@ static s32 sSkipDrawFrames = 0;
 #ifdef LUS_ARM
 /* for tests (tools/arm/test): BK_WARP="tick:map:exit,tick:map:exit,..." (map in hex) goes there at that tick */
 #include <stdlib.h>
+volatile int gArmTestTick; /* BK_SCRIPT's clock */
 static void armTestWarp(void) {
     static const char* w = NULL;
-    static int init, tick;
+    static int init;
     if (!init) { init = 1; w = getenv("BK_WARP"); }
+    const int tick = ++gArmTestTick;
     if (w == NULL) return;
-    tick++;
     const char* p = w;
     while (p && *p) {
         char* e;

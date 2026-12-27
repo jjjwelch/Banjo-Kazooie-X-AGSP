@@ -48,6 +48,8 @@ void TS_GL_SwapWindow(SDL_Window* w) {
     setup();
     if (every && gTestSwaps >= from && gTestSwaps <= to && (gTestSwaps - from) % every == 0) {
         void (*rp)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) = (void*)TS_GL_GetProcAddress("glReadPixels");
-        unsigned char* b = malloc(W * H * 4); rp(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, b); char n[300]; snprintf(n, sizeof n, "%s/f%05d.ppm", dir, gTestSwaps); FILE* f = fopen(n, "wb");
+        void (*bf)(GLenum, GLuint) = (void*)TS_GL_GetProcAddress("glBindFramebuffer"); void (*gi)(GLenum, GLint*) = (void*)TS_GL_GetProcAddress("glGetIntegerv");
+        GLint was = 0; gi(GL_FRAMEBUFFER_BINDING, &was); bf(GL_FRAMEBUFFER, 0); /* the screen, not the game's own picture */
+        unsigned char* b = malloc(W * H * 4); rp(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, b); bf(GL_FRAMEBUFFER, was); char n[300]; snprintf(n, sizeof n, "%s/f%05d.ppm", dir, gTestSwaps); FILE* f = fopen(n, "wb");
         if (f) { fprintf(f, "P6 %d %d 255\n", W, H); for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) fwrite(b + (y * W + x) * 4, 1, 3, f); fclose(f); } free(b); }
     gTestSwaps++; if (last && gTestSwaps >= last) { usleep(300000); _exit(0); } }

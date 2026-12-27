@@ -1,5 +1,6 @@
 // arm_pad.cpp -- the console's pads for Banjo-Kazooie: every pad SDL sees is read (all of them are player one),
 // through buttons.txt (arm_padmap.h), and handed to OS_SiService as an N64 pad.
+extern "C" volatile int gArmTestTick; // gameloop.c
 #include <SDL2/SDL.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -120,10 +121,10 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
     if (act & PM_DL) b |= N_DL;
     if (act & PM_DR) b |= N_DR;
     static const char* script = getenv("BK_SCRIPT");
-    if (script) {   // for tests (tools/arm/test): lines "from to buttons(hex) stickx sticky", in pad reads
+    if (script) {   // for tests (tools/arm/test): lines "from to buttons(hex) stickx sticky", in game ticks
         struct Line { int a, b; unsigned btn; int x, y; };
         static Line line[256];
-        static int lines = -1, tick;
+        static int lines = -1;
         if (lines < 0) {
             lines = 0;
             if (FILE* f = fopen(script, "r")) {
@@ -131,7 +132,7 @@ extern "C" void ArmPadRead(uint16_t* buttons, int8_t* sx, int8_t* sy) {
                 fclose(f);
             }
         }
-        tick++;
+        const int tick = gArmTestTick;
         for (int i = 0; i < lines; i++)
             if (tick >= line[i].a && tick < line[i].b) {
                 *buttons = (uint16_t)line[i].btn;
