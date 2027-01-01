@@ -10,6 +10,9 @@ static double sGpuProfLast;
 // gfx_gles2.cpp -- Fast3D's renderer on OpenGL ES 2.0 for the console's Mali-400. The shader source is
 // arm/shaders/gles2.shader.glsl (prism, as the PC's), embedded at build time (build/gen/gles2_shader.cpp).
 #include "gfx_gles2.h"
+extern "C" {
+#include "tex_hd.h"
+}
 
 #include <algorithm>
 #include <stdio.h>
@@ -488,6 +491,32 @@ void GfxRenderingAPIGles2::UploadTexture(const uint8_t* rgba, uint32_t w, uint32
     if (mTextures.size() <= mCurTexIds[mCurTile]) mTextures.resize(mCurTexIds[mCurTile] + 1);
     mTextures[mCurTexIds[mCurTile]].width = (uint16_t)w;
     mTextures[mCurTexIds[mCurTile]].height = (uint16_t)h;
+    if (mTextures[into].fine) { mTextures[into].fine = 0; mTextures[into].have = 0xFE; }
+}
+
+// a finer picture (tex_hd.h) with its smaller copies: as the chip reads it, straight from its file
+void GfxRenderingAPIGles2::UploadTextureFine(const HdPic& pic) {
+    const GLuint into = mCurTexIds[mCurTile];
+    if (into < mTextures.size() && mTextures[into].usedGen == gNat.gen) NativeSubmit();
+    BindTex(mCurTile, into);
+    if (mActiveUnit != (int8_t)mCurTile) { mActiveUnit = (int8_t)mCurTile; glActiveTexture(GL_TEXTURE0 + mCurTile); }
+    unsigned long long t0 = GlNowNs();
+    const uint8_t* p = (const uint8_t*)pic.data;
+    for (int i = 0, w = pic.w, h = pic.h; i < pic.levels; i++) {
+        const int n = pic.kind == HD_ETC1 ? (w + 3) / 4 * ((h + 3) / 4) * 8 : w * h * 2;
+        if (pic.kind == HD_ETC1) glCompressedTexImage2D(GL_TEXTURE_2D, i, pic.format, w, h, 0, n, p);
+        else glTexImage2D(GL_TEXTURE_2D, i, pic.format, w, h, 0, pic.format, pic.type, p);
+        p += n;
+        w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+    }
+    gArmGlTexN++;
+    gArmGlTexBytes += pic.bytes;
+    gArmGlTexNs += GlNowNs() - t0;
+    if (mTextures.size() <= into) mTextures.resize(into + 1);
+    TextureInfoGl& t = mTextures[into];
+    t.width = pic.w; t.height = pic.h;
+    t.fine = pic.levels > 1 ? 2 : 1;
+    t.have = 0xFE;
 }
 
 static GLint WrapMode(uint32_t v) {
@@ -516,8 +545,8 @@ void GfxRenderingAPIGles2::TexParams(int unit, GLuint id, uint8_t mode) {
     }
     const unsigned d = t.have >= 32 ? 0xFF : t.have ^ mode;
     if (d & 16) {
-        const GLint filter = mode & 16 ? GL_LINEAR : GL_NEAREST;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        const GLint filter = mode & 16 || t.fine ? GL_LINEAR : GL_NEAREST;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, t.fine == 2 ? GL_LINEAR_MIPMAP_NEAREST : filter);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     }
     if (d & 3) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, WrapMode(mode & 3));

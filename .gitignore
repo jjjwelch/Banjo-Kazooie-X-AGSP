@@ -25,3 +25,6 @@ __pycache__/
 *.pyc
 *.log
 /build-arm/
+
+# finer textures (tools/arm/hdpack.py)
+*hd.dat

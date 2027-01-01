@@ -210,6 +210,9 @@ struct TextureCacheValue {
     uint32_t texture_id;
     uint8_t cms, cmt;
     bool linear_filter;
+#ifdef LUS_ARM
+    uint32_t fine = 0; // a finer picture's bytes
+#endif
 
     std::list<struct TextureCacheMapIter>::iterator lru_location;
 };
@@ -487,6 +490,10 @@ class Interpreter {
     const RDP::TmemLoadEntry* FindTmemLoad(uint16_t tmemWord) const;
     uint8_t DetectMipChain(uint32_t baseTile) const;
     void UploadBaseTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height);
+#ifdef LUS_ARM
+    bool UploadFineTexture(uint32_t width, uint32_t height);
+    size_t mFineBytes = 0; // of all the finer pictures there are now
+#endif
     void UploadMipChain(uint32_t baseTile, uint32_t baseWidth, uint32_t baseHeight);
     void ImportTexture(int i, int tile, bool importReplacement);
     void ImportTextureMask(int i, int tile);

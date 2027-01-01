@@ -56,6 +56,7 @@ struct TextureInfoGl {
     uint16_t width = 0, height = 0;
     uint16_t filtering = 0;
     uint8_t want = 0xFF, have = 0xFE; // filter and wrap modes (as NativeState::texMode): asked for, and set in the texture object
+    uint8_t fine = 0;                 // a finer picture: always smoothed; 2: with its smaller copies
     uint32_t usedGen = 0;             // the last of gNat's buffers with a draw that reads it
 };
 
@@ -75,6 +76,7 @@ class GfxRenderingAPIGles2 final : public GfxRenderingAPI {
     uint32_t NewTexture() override;
     void SelectTexture(int tile, uint32_t textureId) override;
     void UploadTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height) override;
+    void UploadTextureFine(const ::HdPic& pic) override;
     void SetSamplerParameters(int sampler, bool linear_filter, uint32_t cms, uint32_t cmt) override;
     void SetDepthTestAndMask(bool depth_test, bool z_upd) override;
     void SetCurrentPrimDepth(float depth) override {}

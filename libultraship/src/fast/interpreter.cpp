@@ -52,6 +52,13 @@ extern "C" volatile int gArmShaderWarm;
 #include "libultraship/libultra/os.h"
 
 #include <spdlog/fmt/fmt.h>
+#ifdef LUS_ARM
+extern "C" {
+#include "tex_hd.h"
+int ArmCfgInt(const char* key, int def);
+void ArmLog(const char* fmt, ...);
+}
+#endif
 #ifdef LUS_XBOX
 #include <xmmintrin.h>
 #endif
@@ -1567,6 +1574,9 @@ void Interpreter::TextureCacheClear() {
         mTextureCache.free_texture_ids.push_back(entry.second.texture_id);
     }
     mTextureCache.map.clear();
+#ifdef LUS_ARM
+    mFineBytes = 0;
+#endif
     mTextureCache.lru.clear();
     mResolvedResourceCache.clear();
     // Pre-allocate buckets so the map never rehashes during normal operation.
@@ -1710,7 +1720,13 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         return true;
     }
 
+#ifdef LUS_ARM
+    // (finer pictures are many times as large: past 40 MB the ones that were used the longest ago go)
+    while (mTextureCache.map.size() >= TEXTURE_CACHE_MAX_SIZE ||
+           (mFineBytes > (40u << 20) && mTextureCache.map.size() > 64)) {
+#else
     if (mTextureCache.map.size() >= TEXTURE_CACHE_MAX_SIZE) {
+#endif
         // Remove the texture that was least recently used
         it = mTextureCache.lru.front().it;
 #ifdef LUS_XBOX
@@ -1718,6 +1734,9 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         mRapi->DeleteTexture(it->second.texture_id);
 #endif
         mTextureCache.free_texture_ids.push_back(it->second.texture_id);
+#ifdef LUS_ARM
+        mFineBytes -= it->second.fine;
+#endif
         for (int j = 0; j < SHADER_MAX_TEXTURES; j++) {
             if (mRenderingState.mTextures[j] == &*it)
                 mRenderingState.mTextures[j] = nullptr;
@@ -1773,6 +1792,9 @@ void Interpreter::TextureCacheDelete(const uint8_t* origAddr) {
                 mRapi->DeleteTexture(it->second.texture_id);
 #endif
                 mTextureCache.free_texture_ids.push_back(it->second.texture_id);
+#ifdef LUS_ARM
+        mFineBytes -= it->second.fine;
+#endif
                 mTextureCache.map.erase(it->first);
                 again = true;
                 break;
@@ -2811,7 +2833,72 @@ static void ResampleRgba32(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t
     }
 }
 
+#ifdef LUS_ARM
+// A finer picture for the texture that was just read (arm/src/tex_hd.c: bk_hd.dat, made from a texture pack for emulators), found by the
+// sum of its texels as they lie in the N64's memory, which is what the packs name their pictures by. bk.ini hdtextures=0: none.
+bool Interpreter::UploadFineTexture(uint32_t width, uint32_t height) {
+    static const int log = ArmCfgInt("texlog", 0);
+    static const int have = ArmCfgInt("hdtextures", 1) ? hd_open("bkhd.dat") : 0;
+    const auto& tileState = mRdp->texture_tile[mImportTile];
+    const auto& loaded = mRdp->loaded_texture[tileState.tmem_index];
+    const int fmt = tileState.fmt, siz = tileState.siz;
+
+    if ((!have && !log) || loaded.addr == nullptr || loaded.masked || loaded.blended) {
+        return false;
+    }
+    uint32_t stride = loaded.full_image_line_size_bytes;
+    if (stride == loaded.size_bytes) {
+        stride = GetEffectiveLineSize(loaded.line_size_bytes, loaded.full_image_line_size_bytes, loaded.size_bytes,
+                                      tileState.line_size_bytes * (siz == G_IM_SIZ_32b ? 2 : 1));
+    }
+    const uint32_t tw = GetTileSizeFromCoordinates(tileState.uls, tileState.lrs),
+                   th = GetTileSizeFromCoordinates(tileState.ult, tileState.lrt);
+    const uint32_t cols = tw > 0 && tw < width ? tw : width, rows = th > 0 && th < height ? th : height;
+    uint8_t pal[512];
+    if (fmt == G_IM_FMT_CI) {
+        const int p = tileState.palette;
+        if (mRdp->palettes[siz == G_IM_SIZ_4b ? p / 8 : 0] == nullptr || (siz != G_IM_SIZ_4b && mRdp->palettes[1] == nullptr)) {
+            return false;
+        }
+        if (siz == G_IM_SIZ_4b) {
+            memcpy(pal, mRdp->palettes[p / 8] + (p % 8) * 32, 32);
+        } else {
+            memcpy(pal, mRdp->palettes[0], 256);
+            memcpy(pal + 256, mRdp->palettes[1], 256);
+        }
+    }
+    for (int k = 0; k < 2; k++) { // what the emulators add up is the tile, mostly all of it
+        const uint32_t w = k ? width : cols, h = k ? height : rows;
+        if (k && w == cols && h == rows) {
+            break;
+        }
+        HdPic pic;
+        const uint32_t crc = tex_crc(loaded.addr, 0, siz, w, h, stride, 0);
+        const uint32_t palSum = fmt == G_IM_FMT_CI ? tex_crc_palette(loaded.addr, siz, w, h, stride, pal) : 0;
+        const bool there = hd_find(crc, palSum, fmt, siz, &pic) && pic.kind < HD_ROW8;
+        if (log) {
+            ArmLog("tex: %08X %d %d %ux%u %08X of %ux%u stride %u levels %u%s\n", crc, fmt, siz, w, h, palSum, width, height, stride, mCurrentMipExtraLevels, there ? " there" : "");
+        }
+        if (there && w == width && h == height) {
+            mRapi->UploadTextureFine(pic);
+            if (!mTextureCache.lru.empty()) { // (the newest entry: this import's)
+                TextureCacheValue& v = mTextureCache.lru.back().it->second;
+                mFineBytes += pic.bytes - v.fine;
+                v.fine = pic.bytes;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 void Interpreter::UploadBaseTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height) {
+#ifdef LUS_ARM
+    if (UploadFineTexture(width, height)) {
+        return;
+    }
+#endif
     if (mCurrentMipExtraLevels > 0) {
         mRapi->UploadTextureMip(rgba32Buf, width, height, 0, mCurrentMipExtraLevels + 1u);
 #ifdef LUS_XBOX

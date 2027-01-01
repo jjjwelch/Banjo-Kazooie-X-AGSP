@@ -6,6 +6,10 @@
 #include <set>
 #include "imconfig.h"
 
+#ifdef LUS_ARM
+struct HdPic; // arm/include/tex_hd.h
+#endif
+
 namespace Fast {
 struct ShaderProgram;
 
@@ -42,6 +46,10 @@ class GfxRenderingAPI {
     virtual uint32_t NewTexture() = 0;
     virtual void SelectTexture(int tile, uint32_t textureId) = 0;
     virtual void UploadTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height) = 0;
+#ifdef LUS_ARM
+    /** @brief A finer picture (arm/src/tex_hd.h), with its smaller copies, as the selected texture's. */
+    virtual void UploadTextureFine(const ::HdPic& pic) {}
+#endif
     virtual void UploadTextureMip(const uint8_t* rgba32Buf, uint32_t width, uint32_t height, uint32_t level,
                                   uint32_t totalLevels) {
         if (level == 0) {

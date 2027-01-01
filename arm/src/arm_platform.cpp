@@ -280,3 +280,16 @@ void ArmFramePresented(void) {
         frames = 0; report = t;
     }
 }
+
+/* tex_hd.c's */
+#ifdef __cplusplus
+extern "C"
+#endif
+void arm_log(const char* fmt, ...) {
+    char b[256];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof(b), fmt, a);
+    va_end(a);
+    ArmLog("%s", b);
+}

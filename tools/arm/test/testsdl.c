@@ -1,6 +1,6 @@
 /* testsdl.c -- stands in for SDL's video half in the test build (tools/arm/test/link_test.py): an off-screen Mesa context, run under
  * qemu-arm. BK_SHOT="every:from:to" saves frames as /…/BK_SHOTDIR/fNNNNN.ppm (what is on the "screen" at the swap). BK_SW, BK_SH: its size.
- * BK_FRAMES=n leaves after n swaps. */
+ * BK_FRAMES=n leaves after n swaps. BK_MAP="swap:map:exit ...": at those swaps the game goes there (map: the decomp's number, hex). */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
@@ -76,8 +76,11 @@ static void wDE(GLenum a, GLsizei n, GLenum t, const void* p) { if (gTestDraw())
 static void wCl(GLbitfield m) { if (gTestDraw()) rCl(m); }
 void* TS_GL_GetProcAddress(const char* n) { void* f = (void*)E(eglGetProcAddress)(n);
     if (!strcmp(n, "glDrawArrays")) { rDA = f; return wDA; } if (!strcmp(n, "glDrawElements")) { rDE = f; return wDE; } if (!strcmp(n, "glClear")) { rCl = f; return wCl; } return f; }
+extern void transitionToMap(int map, int exit, int transition);
+static void maps(void) { static const char* p; static int in; int f, m, e; if (!in) { in = 1; p = getenv("BK_MAP"); }
+    if (p && sscanf(p, "%d:%x:%d", &f, &m, &e) == 3 && gTestSwaps >= f) { printf("to map %x at %d\n", m, gTestSwaps); fflush(stdout); transitionToMap(m, e, 1); p = strchr(p, ' '); if (p) p++; } }
 void TS_GL_SwapWindow(SDL_Window* w) {
-    setup();
+    setup(); maps();
     if (every && gTestSwaps >= from && gTestSwaps <= to && (gTestSwaps - from) % every == 0) {
         void (*rp)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) = (void*)TS_GL_GetProcAddress("glReadPixels");
         void (*bf)(GLenum, GLuint) = (void*)TS_GL_GetProcAddress("glBindFramebuffer"); void (*gi)(GLenum, GLint*) = (void*)TS_GL_GetProcAddress("glGetIntegerv");
